@@ -40,6 +40,7 @@ window.addEventListener(
             production: process.env.NODE_ENV === "production",
             standalone: window.matchMedia?.("(display-mode: standalone)").matches ?? false,
             pageUrl: location.href,
+            shellOff: process.env.OFFLINE_SHELL_OFF === "1",
         }),
     { once: true },
 );

@@ -138,3 +138,51 @@ export function installShellHandlers(scope: ShellWorkerScope, shell: readonly st
         }
     });
 }
+
+export interface ShellOffWorkerScope {
+    /** The worker script's own URL; web push registers it as sw.js?push while the shell is off. */
+    location: { href: string };
+    registration: {
+        unregister(): Promise<boolean>;
+        pushManager: { getSubscription(): Promise<unknown> };
+    };
+    caches: { keys(): Promise<string[]>; delete(name: string): Promise<boolean> };
+    skipWaiting(): Promise<void>;
+    addEventListener(type: string, listener: (event: never) => void): void;
+}
+
+/** Whether web push still needs this registration: a live subscription, or push registered it. */
+export async function workerServesPush(
+    scriptUrl: string,
+    registration: { pushManager?: { getSubscription(): Promise<unknown> } },
+): Promise<boolean> {
+    if (new URL(scriptUrl).searchParams.has("push")) return true;
+    try {
+        return Boolean(await registration.pushManager?.getSubscription());
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The off switch (OFFLINE_SHELL_OFF=1 at build time, see webpack.config.mjs). This worker replaces
+ * the shell worker as soon as it installs, deletes every cache the shell made and has no fetch
+ * handler, so nothing is served from a cache. It then unregisters itself unless web push still
+ * uses the registration, in which case it stays as a push-only worker. Open pages are not
+ * reloaded: without a fetch handler, their requests already go straight to the network.
+ */
+export function installShellOffHandlers(scope: ShellOffWorkerScope): void {
+    scope.addEventListener("install", (event: { waitUntil(promise: Promise<unknown>): void }) =>
+        event.waitUntil(scope.skipWaiting()),
+    );
+    scope.addEventListener("activate", (event: { waitUntil(promise: Promise<unknown>): void }) =>
+        event.waitUntil(
+            (async () => {
+                const names = await scope.caches.keys();
+                await Promise.all(names.map((name) => scope.caches.delete(name)));
+                if (!(await workerServesPush(scope.location.href, scope.registration)))
+                    await scope.registration.unregister();
+            })(),
+        ),
+    );
+}

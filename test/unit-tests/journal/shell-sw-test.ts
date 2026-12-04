@@ -10,7 +10,9 @@ import { registerAppWorker } from "../../../src/journal/app-worker";
 import {
     SHELL_CACHE_PREFIX,
     installShellHandlers,
+    installShellOffHandlers,
     shellRequestKind,
+    type ShellOffWorkerScope,
     type ShellWorkerScope,
 } from "../../../src/journal/shell-sw";
 
@@ -154,6 +156,52 @@ describe("installShellHandlers", () => {
     });
 });
 
+describe("installShellOffHandlers", () => {
+    function offWorker(scriptUrl: string, subscription: unknown) {
+        const stores = new Set([SHELL_CACHE_PREFIX + "a", SHELL_CACHE_PREFIX + "b", "other"]);
+        const listeners = new Map<string, (event: never) => void>();
+        const scope: ShellOffWorkerScope = {
+            location: { href: scriptUrl },
+            registration: {
+                unregister: jest.fn(async () => true),
+                pushManager: { getSubscription: jest.fn(async () => subscription) },
+            },
+            caches: { keys: async () => [...stores], delete: async (name) => stores.delete(name) },
+            skipWaiting: jest.fn(async () => undefined),
+            addEventListener: (type, listener) => void listeners.set(type, listener),
+        };
+        const fire = async (type: string) => {
+            let pending: Promise<unknown> | undefined;
+            listeners.get(type)?.({ waitUntil: (p: Promise<unknown>) => (pending = p) } as never);
+            await pending;
+        };
+        installShellOffHandlers(scope);
+        return { scope, stores, listeners, fire };
+    }
+
+    it("takes over at once, deletes every cache and unregisters, with no fetch handler", async () => {
+        const { scope, stores, listeners, fire } = offWorker(scopeUrl + "sw.js", null);
+        expect(listeners.has("fetch")).toBe(false);
+        await fire("install");
+        expect(scope.skipWaiting).toHaveBeenCalled();
+        await fire("activate");
+        expect(stores.size).toBe(0);
+        expect(scope.registration.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    it("clears the caches but keeps the registration while web push uses it", async () => {
+        for (const [scriptUrl, subscription] of [
+            [scopeUrl + "sw.js", { endpoint: "https://push.example.com/x" }],
+            [scopeUrl + "sw.js?push", null],
+        ] as const) {
+            const { scope, stores, fire } = offWorker(scriptUrl, subscription);
+            await fire("activate");
+            expect(stores.size).toBe(0);
+            expect(scope.registration.unregister).not.toHaveBeenCalled();
+        }
+    });
+});
+
 describe("registerAppWorker", () => {
     const base = { publicPath: "/app/", production: true, standalone: true, pageUrl: "https://example.com/app/u/x" };
 
@@ -172,6 +220,55 @@ describe("registerAppWorker", () => {
             registerAppWorker({ ...base, publicPath: "https://cdn.example.net/", serviceWorker: { register } }),
         ).toBe(false);
         expect(register).not.toHaveBeenCalled();
+    });
+
+    describe("with the offline shell switched off", () => {
+        const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+        function worker(registration?: { scriptURL: string; subscription: unknown }) {
+            const unregister = jest.fn(async () => true);
+            const found = registration && {
+                active: { scriptURL: registration.scriptURL },
+                pushManager: { getSubscription: async () => registration.subscription },
+                unregister,
+            };
+            const getRegistration = jest.fn(async (_scope: string) => found);
+            const register = jest.fn(async () => undefined);
+            return { serviceWorker: { register, getRegistration }, register, getRegistration, unregister };
+        }
+
+        it("unregisters the worker instead of registering it", async () => {
+            const w = worker({ scriptURL: "https://example.com/app/sw.js", subscription: null });
+            expect(registerAppWorker({ ...base, shellOff: true, serviceWorker: w.serviceWorker })).toBe(false);
+            await flush();
+            expect(w.register).not.toHaveBeenCalled();
+            expect(w.getRegistration).toHaveBeenCalledWith("/app/");
+            expect(w.unregister).toHaveBeenCalledTimes(1);
+        });
+
+        it("keeps a registration web push uses, and copes with none or no worker support", async () => {
+            for (const registration of [
+                { scriptURL: "https://example.com/app/sw.js", subscription: { endpoint: "x" } },
+                { scriptURL: "https://example.com/app/sw.js?push", subscription: null },
+            ]) {
+                const w = worker(registration);
+                registerAppWorker({ ...base, shellOff: true, serviceWorker: w.serviceWorker });
+                await flush();
+                expect(w.unregister).not.toHaveBeenCalled();
+            }
+            const none = worker();
+            registerAppWorker({ ...base, shellOff: true, serviceWorker: none.serviceWorker });
+            await flush();
+            expect(none.register).not.toHaveBeenCalled();
+            expect(registerAppWorker({ ...base, shellOff: true, serviceWorker: undefined })).toBe(false);
+            await flush();
+        });
+
+        it("leaves registration unchanged when the switch is off", () => {
+            const w = worker();
+            expect(registerAppWorker({ ...base, shellOff: false, serviceWorker: w.serviceWorker })).toBe(true);
+            expect(w.register).toHaveBeenCalledWith("https://example.com/app/sw.js", { scope: "/app/" });
+            expect(w.getRegistration).not.toHaveBeenCalled();
+        });
     });
 });
 

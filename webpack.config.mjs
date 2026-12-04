@@ -213,6 +213,9 @@ export default (_environment, arguments_) => {
             new webpack.DefinePlugin({
                 "process.env.VERSION": JSON.stringify(version),
                 "process.env.PUBLIC_PATH": JSON.stringify(publicPath),
+                // The off switch for the offline shell: sw.js clears its caches and unregisters,
+                // and pages stop registering it (shell-sw.ts, app-worker.ts).
+                "process.env.OFFLINE_SHELL_OFF": JSON.stringify(process.env.OFFLINE_SHELL_OFF === "1" ? "1" : ""),
             }),
             new VersionAssetPlugin(version),
             new ShellListPlugin(),
