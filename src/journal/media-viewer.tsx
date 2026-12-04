@@ -20,7 +20,7 @@ Please see LICENSE files in the repository root for full details.
 //
 // All rendering reuses the cached `blob:` object URL from `client.mediaUrl` — no re-fetch, no
 // same-origin navigation to /media/:id, and downloads go through `<a href={blob:} download>`.
-import React, { type ComponentProps, useCallback, useEffect, useState } from "react";
+import React, { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
 
 import { isMediaExpiredError } from "./api";
 import { deferred } from "./lazy";
@@ -302,12 +302,69 @@ export function useRenderableObjectUrl(
 // ---------------------------------------------------------------------------------------
 
 /**
- * The viewer itself: a lazy chunk, fetched the first time a viewer opens (nothing shows until it
- * has loaded). The model, context and object-URL hooks above stay in the first chunk: inline
- * images and file chips use them.
+ * What shows in the viewer's place until its chunk has loaded, or if it could not be fetched: the
+ * scrim, so the layer exists from the first frame. It owns Escape like the viewer does (closing
+ * only this layer: the subagent pane and media sheet defer while a `.mj_MediaViewer_scrim` is
+ * mounted) and holds Tab so focus stays on the opener, which the viewer returns focus to on close.
+ * A failed fetch shows why, with a Close; opening the media again retries the fetch.
+ */
+export function MediaViewerFrame({ failed, onClose }: { failed: boolean; onClose: () => void }): React.ReactElement {
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent): void => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                onCloseRef.current();
+            } else if (event.key === "Tab" && !failed) {
+                event.preventDefault();
+            }
+        };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, [failed]);
+    useEffect(() => {
+        if (!failed) return undefined;
+        const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        closeRef.current?.focus();
+        return () => {
+            if (opener?.isConnected) opener.focus();
+        };
+    }, [failed]);
+    return (
+        <div
+            className="mj_MediaViewer_scrim"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Media viewer"
+            aria-busy={!failed}
+            onClick={(event) => {
+                if (event.target === event.currentTarget) onClose();
+            }}
+        >
+            {failed ? (
+                <div className="mj_MediaViewer_errorGroup mj_MediaViewer_loadFailed">
+                    <span className="mj_MediaViewer_error" role="alert">
+                        Couldn't load the viewer. Check your connection and try again.
+                    </span>
+                    <button ref={closeRef} type="button" className="mj_MediaViewer_retry" onClick={onClose}>
+                        Close
+                    </button>
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+/**
+ * The viewer itself: a lazy chunk, fetched the first time a viewer opens; MediaViewerFrame stands
+ * in until it has loaded. The model, context and object-URL hooks above stay in the first chunk:
+ * inline images and file chips use them.
  */
 export const MediaViewer = deferred<ComponentProps<typeof import("./media-viewer-panel").MediaViewer>>(
     () => import("./media-viewer-panel").then((module) => module.MediaViewer),
-    () => null,
+    (props, failed) => <MediaViewerFrame failed={failed} onClose={props.onClose} />,
     false,
 );
