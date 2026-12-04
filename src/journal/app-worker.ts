@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
-import { workerServesPush } from "./shell-sw";
+import { deleteShellCaches, workerServesPush } from "./shell-sw";
 import { pushScope } from "./web-push";
 
 interface AppWorkerEnvironment {
@@ -52,14 +52,22 @@ interface AppWorkerRegistration {
 
 /**
  * The page's side of the off switch (OFFLINE_SHELL_OFF=1, see index.tsx): instead of registering
- * sw.js, removes the page's registration, unless web push still uses it (the new sw.js then keeps
- * it as a push-only worker with no caches). Without worker support there is nothing to do.
+ * sw.js, deletes the shell caches and removes the page's registration, unless web push still uses
+ * it (the new sw.js then keeps it as a push-only worker with no caches). The page deletes the caches
+ * itself because unregistering does not, and once the registration is gone no worker is left to.
+ * `caches` is the window's Cache Storage, undefined where the browser has none.
  */
 export async function unregisterAppWorker(
     serviceWorker: { getRegistration(scope: string): Promise<AppWorkerRegistration | undefined> } | undefined,
     publicPath: string,
+    caches?: { keys(): Promise<string[]>; delete(name: string): Promise<boolean> },
 ): Promise<void> {
     const scope = pushScope(publicPath);
+    try {
+        if (caches) await deleteShellCaches(caches);
+    } catch {
+        /* Storage refused; a later load tries again. */
+    }
     try {
         const registration = scope === null ? undefined : await serviceWorker?.getRegistration(scope);
         if (!registration) return;

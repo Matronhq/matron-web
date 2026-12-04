@@ -36,7 +36,11 @@ window.addEventListener(
     () =>
         // The off switch is fixed at build time, so a normal build carries none of its code.
         process.env.OFFLINE_SHELL_OFF === "1"
-            ? void unregisterAppWorker(navigator.serviceWorker, process.env.PUBLIC_PATH || "/")
+            ? void unregisterAppWorker(
+                  navigator.serviceWorker,
+                  process.env.PUBLIC_PATH || "/",
+                  "caches" in window ? window.caches : undefined,
+              )
             : registerAppWorker({
                   serviceWorker: navigator.serviceWorker,
                   publicPath: process.env.PUBLIC_PATH || "/",

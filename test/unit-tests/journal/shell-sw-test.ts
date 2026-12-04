@@ -300,6 +300,19 @@ describe("unregisterAppWorker (the off switch, page side)", () => {
         }
     });
 
+    it("deletes the shell caches, and only those, with or without a registration", async () => {
+        for (const w of [worker({ scriptURL: "https://example.com/app/sw.js", subscription: null }), worker()]) {
+            const stores = new Set([SHELL_CACHE_PREFIX + "a", "other"]);
+            const caches = { keys: async () => [...stores], delete: async (name: string) => stores.delete(name) };
+            await unregisterAppWorker(w.serviceWorker, "/app/", caches);
+            expect([...stores]).toEqual(["other"]);
+        }
+        const refused = worker({ scriptURL: "https://example.com/app/sw.js", subscription: null });
+        const broken = { keys: async () => Promise.reject(new Error("refused")), delete: async () => false };
+        await expect(unregisterAppWorker(refused.serviceWorker, "/app/", broken)).resolves.toBeUndefined();
+        expect(refused.unregister).toHaveBeenCalledTimes(1);
+    });
+
     it("copes with no registration, no worker support, a refusal or assets on another origin", async () => {
         await expect(unregisterAppWorker(worker().serviceWorker, "/app/")).resolves.toBeUndefined();
         await expect(unregisterAppWorker(undefined, "/app/")).resolves.toBeUndefined();
