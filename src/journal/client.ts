@@ -4492,6 +4492,14 @@ export class MatronJournalClient {
         }
     }
 
+    /**
+     * Operator-triggered reconnect: skips any pending backoff and opens a socket now (see
+     * JournalConnection.reconnectNow).
+     */
+    public reconnect(): void {
+        this.connection?.reconnectNow();
+    }
+
     public async loadMemories(): Promise<void> {
         const api = this.api;
         if (!api) return;

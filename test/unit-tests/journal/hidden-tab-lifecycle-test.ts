@@ -25,7 +25,7 @@ import { IDBFactory } from "fake-indexeddb";
 
 import { MatronJournalClient } from "../../../src/journal/client";
 import { ToolStream } from "../../../src/journal/components";
-import { JournalConnection } from "../../../src/journal/connection";
+import { JournalConnection, MAX_CLIENT_REPLAY, WELCOME_TIMEOUT_MS } from "../../../src/journal/connection";
 import { JournalDatabase } from "../../../src/journal/database";
 import type { JournalEphemeralFrame, JournalEvent, ToolStreamState } from "../../../src/journal/types";
 
@@ -348,7 +348,9 @@ describe("hidden tab closes its socket", () => {
             cb.onState.mockClear();
             old.finishClose();
             await settle();
-            jest.advanceTimersByTime(60_000);
+            // Stay inside the welcome deadline: past it, a successor that never opened is closed and
+            // retried by design.
+            jest.advanceTimersByTime(WELCOME_TIMEOUT_MS - 1_000);
             await settle();
             expect(cb.onState).not.toHaveBeenCalled();
             expect(FakeSocket.instances).toHaveLength(2);
@@ -728,5 +730,85 @@ describe("cursor catch-up after a hidden-tab close (recovery fixture 19a)", () =
         expect(await database.cursor()).toBe(4);
         connection.stop();
         database.close();
+    });
+});
+
+describe("client replay valve", () => {
+    const journalFrame = (seq: number) => ({
+        kind: "journal",
+        seq,
+        convo_id: "c1",
+        ts: seq,
+        sender: "agent:x",
+        type: "text",
+        payload: { body: "b" },
+    });
+
+    async function welcomedAt(cursor: number, headSeq: number, cb = callbacks(cursor)) {
+        const connection = new JournalConnection("https://journal.example", "token", cb);
+        started.push(connection);
+        connection.start();
+        const socket = FakeSocket.instances[0];
+        socket.open();
+        await settle();
+        socket.receive({ ...HELLO_OK, seq: headSeq });
+        return { connection, cb, socket };
+    }
+
+    it("sends its replay limit in hello", async () => {
+        const { socket } = await online(callbacks(42));
+        expect(socket.hello).toMatchObject({ op: "hello", cursor: 42, max_replay: MAX_CLIENT_REPLAY });
+    });
+
+    it("replays a gap up to the limit", async () => {
+        const { cb, socket } = await welcomedAt(100, 100 + MAX_CLIENT_REPLAY);
+        socket.receive(journalFrame(101));
+        await settle();
+        expect(cb.onReady).toHaveBeenCalledTimes(1);
+        expect(cb.onState).toHaveBeenCalledWith("online");
+        expect(cb.onSnapshotRequired).not.toHaveBeenCalled();
+        expect(cb.onFrame).toHaveBeenCalledTimes(1);
+        expect(socket.closedWith).toBeUndefined();
+    });
+
+    it("re-snapshots instead of replaying a larger gap from a journal that ignores the limit", async () => {
+        const { cb, socket } = await welcomedAt(100, 101 + MAX_CLIENT_REPLAY);
+        // Replay frames the journal sends anyway, queued behind the hello_ok.
+        socket.receive(journalFrame(101));
+        socket.receive(journalFrame(102));
+        await settle();
+
+        expect(cb.onSnapshotRequired).toHaveBeenCalledTimes(1);
+        expect(cb.onReady).not.toHaveBeenCalled();
+        expect(cb.onState).not.toHaveBeenCalledWith("online");
+        expect(cb.onFrame).not.toHaveBeenCalled();
+        expect(socket.closedWith).toEqual({ code: 1000, reason: "replacing snapshot" });
+
+        // Then reconnects with the cursor the snapshot left.
+        jest.advanceTimersByTime(1_000);
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(2);
+    });
+
+    it("drops a server snapshot_required queued behind a hello_ok that already tripped the valve", async () => {
+        const { cb, socket } = await welcomedAt(0, MAX_CLIENT_REPLAY + 1);
+        socket.receive({ kind: "control", op: "snapshot_required", seq: MAX_CLIENT_REPLAY + 1 });
+        await settle();
+        expect(cb.onSnapshotRequired).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a failed snapshot and retries instead of throwing", async () => {
+        const cb = callbacks(0);
+        cb.onSnapshotRequired.mockRejectedValueOnce(new Error("snapshot failed"));
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+        await welcomedAt(0, MAX_CLIENT_REPLAY + 1, cb);
+        await settle();
+
+        expect(cb.onState).toHaveBeenCalledWith("connecting", "snapshot failed");
+        expect(warn).toHaveBeenCalledWith("matron:resync", { event: "snapshot_failed" });
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(FakeSocket.instances.length).toBeGreaterThan(1);
+        warn.mockRestore();
     });
 });
