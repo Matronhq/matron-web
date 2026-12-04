@@ -7,7 +7,7 @@ Please see LICENSE files in the repository root for full details.
 
 /*
  * The Memories list — the user's standing rules and facts, one row per memory (name, type,
- * one-line description, last update), sorted by name by the client. A "New memory" button opens
+ * one-line description, who it's for, last update), sorted by name by the client. A "New memory" button opens
  * the editor for a fresh one. Purely presentational — the parent supplies the rows and handlers.
  */
 
@@ -15,6 +15,7 @@ import React from "react";
 
 import type { Memory, MemoryType } from "../types";
 import { formatRelativeTime, oneLine } from "./format";
+import { memoryScope, scopeSummary } from "./memory-scope";
 
 export function memoryTypeLabel(type: MemoryType): string {
     switch (type) {
@@ -46,8 +47,8 @@ function MemoryRow({ memory, onOpen }: { memory: Memory; onOpen: (name: string) 
                 </span>
                 <span className="mj_TrackerMemoryRow_desc">{oneLine(memory.description)}</span>
                 <span className="mj_TrackerMemoryRow_meta">
-                    Updated {formatRelativeTime(memory.updated_at)} by{" "}
-                    {memory.updated_by === "user" ? "you" : "an agent"}
+                    <span className="mj_TrackerMemoryRow_scope">{scopeSummary(memoryScope(memory))}</span> · Updated{" "}
+                    {formatRelativeTime(memory.updated_at)} by {memory.updated_by === "user" ? "you" : "an agent"}
                 </span>
             </span>
         </button>
