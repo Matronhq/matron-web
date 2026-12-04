@@ -11,9 +11,17 @@ import { createRoot, type Root } from "react-dom/client";
 import type { MatronJournalClient } from "../client";
 import { MediaViewer } from "../media-viewer";
 
-// The viewer's chunk cannot be fetched (offline): the import rejects.
+// The viewer's chunk: each import fails while mockFailures is above zero (offline), then loads a
+// stand-in panel. A failed require is not cached, so the next import runs this factory again.
+let mockFailures = Infinity;
+const mockLoads = jest.fn();
 jest.mock("../media-viewer-panel", () => {
-    throw new Error("Loading chunk media-viewer-panel failed");
+    mockLoads();
+    if (mockFailures > 0) {
+        mockFailures -= 1;
+        throw new Error("Loading chunk media-viewer-panel failed");
+    }
+    return { MediaViewer: () => <div className="test-panel">viewer</div> };
 });
 
 describe("MediaViewer before its chunk has loaded", () => {
@@ -23,6 +31,8 @@ describe("MediaViewer before its chunk has loaded", () => {
     let onOuterKey: (event: KeyboardEvent) => void;
 
     beforeEach(() => {
+        mockFailures = Infinity;
+        mockLoads.mockClear();
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         jest.spyOn(console, "error").mockImplementation(() => undefined);
         container = document.createElement("div");
@@ -85,5 +95,20 @@ describe("MediaViewer before its chunk has loaded", () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         expect(onClose).toHaveBeenCalledTimes(2);
         expect(outer).not.toHaveBeenCalled();
+    });
+
+    it("fetches the chunk again when the media is opened after a failed load", async () => {
+        mockFailures = 1;
+        const onClose = jest.fn();
+        await act(async () => root.render(viewer(onClose)));
+        expect(document.querySelector('.mj_MediaViewer_scrim [role="alert"]')).not.toBeNull();
+        expect(mockLoads).toHaveBeenCalledTimes(1);
+
+        // Close unmounts the viewer; tapping the attachment again mounts a new one.
+        await act(async () => root.render(<></>));
+        await act(async () => root.render(viewer(onClose)));
+        expect(mockLoads).toHaveBeenCalledTimes(2);
+        expect(document.querySelector(".test-panel")?.textContent).toBe("viewer");
+        expect(document.querySelector('[role="alert"]')).toBeNull();
     });
 });
