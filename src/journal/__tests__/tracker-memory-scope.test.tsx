@@ -202,6 +202,26 @@ describe("Memory editor: Who it's for", () => {
         );
     });
 
+    it("saves a name still in the typing field, and refuses a bad one", async () => {
+        const client = fakeClient();
+        const container = await mount(
+            <MemoryDetail memory={memory({ scope: "coordinator" })} client={client} onBack={jest.fn()} />,
+        );
+        const add = container.querySelector<HTMLSelectElement>(".mj_TrackerMemoryScope_add")!;
+        await act(async () => setValue(add, "type:box"));
+        const typed = container.querySelector<HTMLInputElement>(".mj_TrackerMemoryScope_typed input")!;
+        await act(async () => setValue(typed, "has space"));
+        await save(container);
+        expect(container.querySelector(".mj_TrackerMemoryForm_error")?.textContent).toMatch(/Each place must be/);
+        expect(client.saveMemory).not.toHaveBeenCalled();
+        await act(async () => setValue(typed, "box-a"));
+        await save(container);
+        expect(client.saveMemory).toHaveBeenCalledWith(
+            "avoid-box-b",
+            expect.objectContaining({ scope: "coordinator,box:box-a" }),
+        );
+    });
+
     it("refuses Only some sessions with no places", async () => {
         const client = fakeClient();
         const container = await mount(<MemoryDetail memory={memory()} client={client} onBack={jest.fn()} />);

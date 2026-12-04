@@ -68,7 +68,8 @@ export function MemoriesList({
         <div className="mj_TrackerList">
             <div className="mj_TrackerMemoriesHead">
                 <p className="mj_TrackerCaption">
-                    Standing rules and facts every agent can read. The Coordinator starts each session with this list.
+                    Standing rules and facts for your agents. Each one says which sessions see it: every session, or
+                    only the places it lists.
                 </p>
                 <button type="button" className="mj_TrackerButton" onClick={onNewMemory}>
                     New memory

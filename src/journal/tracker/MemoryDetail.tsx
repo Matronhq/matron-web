@@ -113,7 +113,11 @@ export function MemoryDetail({
     const isNew = memory === null;
 
     const save = async (): Promise<void> => {
-        const scope = draftScope(someSessions, places);
+        // A name still in the "Type a … name" field counts as added: Save must not drop it. An invalid
+        // or repeated one is refused by the scope rules below, with the reason.
+        const typed = someSessions && typing && typedName.trim() ? scopePart(typing, typedName.trim()) : null;
+        const chosen = typed ? [...places, typed] : places;
+        const scope = draftScope(someSessions, chosen);
         const problem = memoryFormError({ name, description, body, scope });
         if (problem) {
             setError(problem);
@@ -140,7 +144,7 @@ export function MemoryDetail({
     const typedPart = typing && isValidScopeName(typedName.trim()) ? scopePart(typing, typedName.trim()) : null;
 
     const addTyped = (): void => {
-        if (!typedPart || scopeContains(places, typedPart)) return;
+        if (busy || !typedPart || scopeContains(places, typedPart)) return;
         setPlaces([...places, typedPart]);
         setTyping(null);
     };
@@ -266,6 +270,7 @@ export function MemoryDetail({
                                             aria-label={typing === "box" ? "Box name" : "Repo name"}
                                             placeholder={typing === "box" ? "box-a" : "web-app"}
                                             value={typedName}
+                                            disabled={busy}
                                             autoFocus
                                             autoCapitalize="none"
                                             autoCorrect="off"
@@ -283,7 +288,7 @@ export function MemoryDetail({
                                         <button
                                             type="button"
                                             className="mj_TrackerButton"
-                                            disabled={!typedPart || scopeContains(places, typedPart)}
+                                            disabled={busy || !typedPart || scopeContains(places, typedPart)}
                                             onClick={addTyped}
                                         >
                                             Add
@@ -291,6 +296,7 @@ export function MemoryDetail({
                                         <button
                                             type="button"
                                             className="mj_TrackerTextButton"
+                                            disabled={busy}
                                             onClick={() => setTyping(null)}
                                         >
                                             Cancel
