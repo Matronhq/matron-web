@@ -214,6 +214,11 @@ describe("Memory editor: Who it's for", () => {
         await save(container);
         expect(container.querySelector(".mj_TrackerMemoryForm_error")?.textContent).toMatch(/Each place must be/);
         expect(client.saveMemory).not.toHaveBeenCalled();
+        // A comma can't sneak in more places.
+        await act(async () => setValue(typed, "box-a,coordinator"));
+        await save(container);
+        expect(container.querySelector(".mj_TrackerMemoryForm_error")?.textContent).toMatch(/Each place must be/);
+        expect(client.saveMemory).not.toHaveBeenCalled();
         await act(async () => setValue(typed, "box-a"));
         await save(container);
         expect(client.saveMemory).toHaveBeenCalledWith(

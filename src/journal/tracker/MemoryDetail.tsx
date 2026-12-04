@@ -24,6 +24,7 @@ import type { MatronJournalClient } from "../client";
 import { type Memory, type MemoryType, type MemoryWrite, utf8Length } from "../types";
 import { formatRelativeTime } from "./format";
 import {
+    INVALID_PLACE_ERROR,
     isValidScopeName,
     joinScope,
     memoryScope,
@@ -113,12 +114,17 @@ export function MemoryDetail({
     const isNew = memory === null;
 
     const save = async (): Promise<void> => {
-        // A name still in the "Type a … name" field counts as added: Save must not drop it. An invalid
-        // or repeated one is refused by the scope rules below, with the reason.
-        const typed = someSessions && typing && typedName.trim() ? scopePart(typing, typedName.trim()) : null;
+        // A name still in the "Type a … name" field counts as added: Save must not drop it. The name is
+        // checked on its own first, since a comma in it would read as more places once joined into the
+        // scope; a repeated one is refused by the scope rules.
+        const pending = someSessions && typing ? typedName.trim() : "";
+        const typed = pending ? scopePart(typing!, pending) : null;
         const chosen = typed ? [...places, typed] : places;
         const scope = draftScope(someSessions, chosen);
-        const problem = memoryFormError({ name, description, body, scope });
+        const problem =
+            pending && !isValidScopeName(pending)
+                ? INVALID_PLACE_ERROR
+                : memoryFormError({ name, description, body, scope });
         if (problem) {
             setError(problem);
             return;

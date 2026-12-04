@@ -71,11 +71,14 @@ export function scopeContains(parts: readonly string[], part: string): boolean {
     return parts.some((existing) => existing.toLowerCase() === lower);
 }
 
+export const INVALID_PLACE_ERROR =
+    "Each place must be the Coordinator, a repo or a box, named with letters, digits, dots, dashes and underscores.";
+
 /** What is wrong with a scope, or null when the journal would accept it. */
 export function scopeError(scope: string): string | null {
     const parts = scopeParts(scope);
     if (!parts.every(isValidPart)) {
-        return "Each place must be the Coordinator, a repo or a box, named with letters, digits, dots, dashes and underscores.";
+        return INVALID_PLACE_ERROR;
     }
     if (parts.length > SCOPE_MAX_PARTS) return `A memory can be for at most ${SCOPE_MAX_PARTS} places.`;
     if (parts.length > 1 && parts.includes(SCOPE_GLOBAL)) return `"Every session" can't be combined with other places.`;
