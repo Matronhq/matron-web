@@ -12,9 +12,18 @@ interface AppWorkerEnvironment {
     serviceWorker?: { register(url: string, options: { scope: string }): Promise<unknown> };
     publicPath: string;
     production: boolean;
-    /** The page runs as the installed app (display-mode: standalone), not in a browser tab. */
+    /** The page runs as the installed app (see runsInstalled), not in a browser tab. */
     standalone: boolean;
     pageUrl: string;
+}
+
+/**
+ * Whether the page runs as the installed app rather than in a browser tab: display-mode standalone,
+ * or navigator.standalone, which is how Safari on iOS marks a home-screen app.
+ */
+export function runsInstalled(win: { matchMedia?(query: string): { matches: boolean }; navigator: object }): boolean {
+    const iosStandalone = (win.navigator as { standalone?: unknown }).standalone === true;
+    return Boolean(win.matchMedia?.("(display-mode: standalone)").matches) || iosStandalone;
 }
 
 /**

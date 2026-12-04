@@ -12,7 +12,7 @@ import "@fontsource/inter/latin-400.css";
 import "@fontsource/inter/latin-500.css";
 import "@fontsource/inter/latin-600.css";
 
-import { registerAppWorker, unregisterAppWorker } from "./app-worker";
+import { registerAppWorker, runsInstalled, unregisterAppWorker } from "./app-worker";
 import { MatronJournalClient } from "./client";
 import { MatronApp } from "./components";
 import "./shell.pcss";
@@ -41,7 +41,7 @@ window.addEventListener(
                   serviceWorker: navigator.serviceWorker,
                   publicPath: process.env.PUBLIC_PATH || "/",
                   production: process.env.NODE_ENV === "production",
-                  standalone: window.matchMedia?.("(display-mode: standalone)").matches ?? false,
+                  standalone: runsInstalled(window),
                   pageUrl: location.href,
               }),
     { once: true },

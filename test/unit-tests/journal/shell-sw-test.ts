@@ -6,7 +6,7 @@ Please see LICENSE files in the repository root for full details.
 */
 
 import manifest from "../../../res/manifest.json";
-import { registerAppWorker, unregisterAppWorker } from "../../../src/journal/app-worker";
+import { registerAppWorker, runsInstalled, unregisterAppWorker } from "../../../src/journal/app-worker";
 import {
     SHELL_CACHE_PREFIX,
     installShellHandlers,
@@ -220,6 +220,37 @@ describe("registerAppWorker", () => {
             registerAppWorker({ ...base, publicPath: "https://cdn.example.net/", serviceWorker: { register } }),
         ).toBe(false);
         expect(register).not.toHaveBeenCalled();
+    });
+});
+
+describe("runsInstalled", () => {
+    const media = (mode: string) => (query: string) => ({ matches: query === `(display-mode: ${mode})` });
+
+    it("is true for display-mode standalone or for navigator.standalone on iOS", () => {
+        expect(runsInstalled({ matchMedia: media("standalone"), navigator: {} })).toBe(true);
+        expect(runsInstalled({ matchMedia: media("browser"), navigator: { standalone: true } })).toBe(true);
+        expect(runsInstalled({ navigator: { standalone: true } })).toBe(true);
+    });
+
+    it("is false in a browser tab", () => {
+        expect(runsInstalled({ matchMedia: media("browser"), navigator: { standalone: false } })).toBe(false);
+        expect(runsInstalled({ matchMedia: media("browser"), navigator: {} })).toBe(false);
+        expect(runsInstalled({ navigator: {} })).toBe(false);
+    });
+
+    it("decides whether the page registers the worker", () => {
+        const base = { publicPath: "/", production: true, pageUrl: "https://example.com/" };
+        for (const [win, registers] of [
+            [{ matchMedia: media("browser"), navigator: { standalone: true } }, true],
+            [{ matchMedia: media("browser"), navigator: { standalone: false } }, false],
+            [{ matchMedia: media("browser"), navigator: {} }, false],
+        ] as const) {
+            const register = jest.fn(async () => undefined);
+            expect(registerAppWorker({ ...base, standalone: runsInstalled(win), serviceWorker: { register } })).toBe(
+                registers,
+            );
+            expect(register).toHaveBeenCalledTimes(registers ? 1 : 0);
+        }
     });
 });
 
