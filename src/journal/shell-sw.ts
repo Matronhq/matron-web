@@ -131,7 +131,13 @@ export function installShellHandlers(scope: ShellWorkerScope, shell: readonly st
                     const hit = await cache.match(event.request);
                     if (hit) return hit;
                     const response = await scope.fetch(event.request);
-                    if (response.ok && response.type === "basic") await cache.put(event.request, response.clone());
+                    if (response.ok && response.type === "basic") {
+                        try {
+                            await cache.put(event.request, response.clone());
+                        } catch {
+                            /* Storage is full or refused the write: serve the file uncached. */
+                        }
+                    }
                     return response;
                 })(),
             );

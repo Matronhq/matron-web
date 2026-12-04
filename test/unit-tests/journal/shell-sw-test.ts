@@ -154,6 +154,22 @@ describe("installShellHandlers", () => {
         await fire("fetch", { request: get(scopeUrl + "assets/missing.0123abcd.js") });
         expect([...stores.get(SHELL_CACHE_PREFIX + "b")!.keys()]).toEqual([scopeUrl + "assets/lazy.0123abcd.js"]);
     });
+
+    it("still serves a fetched bundle when the cache write fails", async () => {
+        const { scope, fire } = fakeWorker(async (url) => ({ ok: true, type: "basic", body: url }));
+        const open = scope.caches.open;
+        scope.caches.open = async (name) => ({
+            ...(await open(name)),
+            put: async () => {
+                throw new DOMException("full", "QuotaExceededError");
+            },
+        });
+        installShellHandlers(scope, [], "b");
+        const asset = (await fire("fetch", { request: get(scopeUrl + "assets/lazy.0123abcd.js") })) as {
+            body: string;
+        };
+        expect(asset.body).toBe(scopeUrl + "assets/lazy.0123abcd.js");
+    });
 });
 
 describe("installShellOffHandlers", () => {
