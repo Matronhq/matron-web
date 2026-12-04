@@ -737,6 +737,12 @@ export class MatronJournalClient {
     private coordinatorTransferEpoch = 0;
     private coordinatorTransferConfirmed?: boolean;
     private coordinatorTransferWrite: Promise<void> = Promise.resolve();
+    // Per switch: writes in flight (a GET answer must not replace a pending pick), and a read
+    // generation bumped when a write settles (a GET sent before that may carry the old value).
+    private coordinatorConsentPending = 0;
+    private coordinatorConsentReadGen = 0;
+    private coordinatorTransferPending = 0;
+    private coordinatorTransferReadGen = 0;
     // The Coordinator conversation: bumped by every write, hello and marker, so only the newest
     // answer lands; and the pending marker-driven refetch (a burst of `coordinator` events costs
     // one GET).
@@ -1054,6 +1060,11 @@ export class MatronJournalClient {
         this.api = undefined;
         this.coordinatorConsentConfirmed = undefined;
         this.coordinatorTransferConfirmed = undefined;
+        // A write still pending from this session must not hold up the next session's writes.
+        this.coordinatorConsentWrite = Promise.resolve();
+        this.coordinatorTransferWrite = Promise.resolve();
+        this.coordinatorConsentPending = 0;
+        this.coordinatorTransferPending = 0;
         resetSessionStops();
         this.defaultsServer = undefined;
         this.defaultsPending.clear();
@@ -3273,7 +3284,9 @@ export class MatronJournalClient {
         const api = this.api;
         if (!api) return;
         const epoch = this.coordinatorConsentEpoch;
+        const consentReadGen = this.coordinatorConsentReadGen;
         const transferEpoch = this.coordinatorTransferEpoch;
+        const transferReadGen = this.coordinatorTransferReadGen;
         const coordinatorEpoch = this.coordinatorEpoch;
         try {
             const raw = await api.coordinator();
@@ -3287,13 +3300,23 @@ export class MatronJournalClient {
             }
             if (this.api !== api) return;
             // A write since the GET was sent is newer than its answer; each switch is judged alone.
-            if (this.coordinatorTransferEpoch === transferEpoch) {
+            if (
+                this.coordinatorTransferEpoch === transferEpoch &&
+                this.coordinatorTransferReadGen === transferReadGen &&
+                this.coordinatorTransferPending === 0
+            ) {
                 this.coordinatorTransferConfirmed = transfers;
                 this.patch({
                     coordinatorTransferConsent: { ...this.state.coordinatorTransferConsent, enabled: transfers },
                 });
             }
-            if (this.coordinatorConsentEpoch !== epoch) return;
+            if (
+                this.coordinatorConsentEpoch !== epoch ||
+                this.coordinatorConsentReadGen !== consentReadGen ||
+                this.coordinatorConsentPending > 0
+            ) {
+                return;
+            }
             this.coordinatorConsentConfirmed = enabled;
             this.patch({ coordinatorConsent: { ...this.state.coordinatorConsent, enabled } });
         } catch {
@@ -3312,9 +3335,10 @@ export class MatronJournalClient {
         if (!api || current === undefined || current === enabled) return Promise.resolve();
         const epoch = ++this.coordinatorConsentEpoch;
         this.patch({ coordinatorConsent: { enabled, error: undefined } });
+        this.coordinatorConsentPending += 1;
         const write = this.coordinatorConsentWrite.then(async () => {
-            if (this.api !== api) return;
             try {
+                if (this.api !== api) return;
                 const stored = parseCoordinatorConsent(await api.putCoordinatorConsent(enabled)) ?? enabled;
                 if (this.api !== api) return;
                 this.coordinatorConsentConfirmed = stored;
@@ -3324,6 +3348,11 @@ export class MatronJournalClient {
                 this.patch({
                     coordinatorConsent: { enabled: this.coordinatorConsentConfirmed, error: errorMessage(error) },
                 });
+            } finally {
+                if (this.api === api) {
+                    this.coordinatorConsentPending = Math.max(0, this.coordinatorConsentPending - 1);
+                    this.coordinatorConsentReadGen += 1;
+                }
             }
         });
         this.coordinatorConsentWrite = write;
@@ -3340,9 +3369,10 @@ export class MatronJournalClient {
         if (!api || current === undefined || current === enabled) return Promise.resolve();
         const epoch = ++this.coordinatorTransferEpoch;
         this.patch({ coordinatorTransferConsent: { enabled, error: undefined } });
+        this.coordinatorTransferPending += 1;
         const write = this.coordinatorTransferWrite.then(async () => {
-            if (this.api !== api) return;
             try {
+                if (this.api !== api) return;
                 const stored =
                     parseCoordinatorTransferConsent(await api.putCoordinatorTransferConsent(enabled)) ?? enabled;
                 if (this.api !== api) return;
@@ -3358,6 +3388,11 @@ export class MatronJournalClient {
                         error: errorMessage(error),
                     },
                 });
+            } finally {
+                if (this.api === api) {
+                    this.coordinatorTransferPending = Math.max(0, this.coordinatorTransferPending - 1);
+                    this.coordinatorTransferReadGen += 1;
+                }
             }
         });
         this.coordinatorTransferWrite = write;
