@@ -12,6 +12,8 @@ import type { ClientState, JournalControlFrame, JournalEvent } from "../../../sr
 interface ApiMock {
     coordinator: jest.Mock;
     putCoordinator: jest.Mock;
+    putCoordinatorConsent: jest.Mock;
+    putCoordinatorTransferConsent: jest.Mock;
     routines: jest.Mock;
     createRoutine: jest.Mock;
     patchRoutine: jest.Mock;
@@ -34,6 +36,8 @@ function makeClient(overrides: Partial<ClientState> = {}): { client: MatronJourn
     internals.api = {
         coordinator: jest.fn(),
         putCoordinator: jest.fn(),
+        putCoordinatorConsent: jest.fn(),
+        putCoordinatorTransferConsent: jest.fn(),
         routines: jest.fn(),
         createRoutine: jest.fn(),
         patchRoutine: jest.fn(),
@@ -210,6 +214,152 @@ describe("Coordinator conversation", () => {
         expect(client.getSnapshot().coordinatorConvoId).toBe("c_coord");
         expect(client.getSnapshot().coordinatorConsent?.enabled).toBe(false);
     });
+});
+
+describe("Coordinator transfer consent", () => {
+    it("one GET feeds both switches, and a journal without transfer_consent hides only that one", async () => {
+        const { client, internals } = makeClient();
+        internals.api!.coordinator.mockResolvedValueOnce({ convo_id: null, consent: true, transfer_consent: false });
+        await client.loadCoordinatorConsent();
+        expect(client.getSnapshot().coordinatorConsent?.enabled).toBe(true);
+        expect(client.getSnapshot().coordinatorTransferConsent?.enabled).toBe(false);
+
+        internals.api!.coordinator.mockResolvedValueOnce({ convo_id: null, consent: true });
+        await client.loadCoordinatorConsent();
+        expect(client.getSnapshot().coordinatorConsent?.enabled).toBe(true);
+        expect(client.getSnapshot().coordinatorTransferConsent?.enabled).toBeUndefined();
+    });
+
+    it("writes {transfer_consent} alone and never touches consent", async () => {
+        const { client, internals } = makeClient({
+            coordinatorConsent: { enabled: true },
+            coordinatorTransferConsent: { enabled: false },
+        });
+        internals.api!.putCoordinatorTransferConsent.mockResolvedValue({ consent: true, transfer_consent: true });
+        await client.setCoordinatorTransferConsent(true);
+        expect(internals.api!.putCoordinatorTransferConsent).toHaveBeenCalledWith(true);
+        expect(internals.api!.putCoordinatorConsent).not.toHaveBeenCalled();
+        expect(client.getSnapshot().coordinatorTransferConsent).toEqual({ enabled: true });
+        expect(client.getSnapshot().coordinatorConsent).toEqual({ enabled: true });
+    });
+
+    it("does nothing while unknown or unchanged", async () => {
+        const { client, internals } = makeClient();
+        await client.setCoordinatorTransferConsent(true);
+        expect(internals.api!.putCoordinatorTransferConsent).not.toHaveBeenCalled();
+    });
+
+    it("rolls back to the last confirmed value with the error on a failed write", async () => {
+        const { client, internals } = makeClient();
+        internals.api!.coordinator.mockResolvedValue({ convo_id: null, consent: false, transfer_consent: false });
+        await client.loadCoordinatorConsent();
+        internals.api!.putCoordinatorTransferConsent.mockRejectedValue(new JournalApiError("Refused", 500));
+        await client.setCoordinatorTransferConsent(true);
+        expect(client.getSnapshot().coordinatorTransferConsent).toEqual({ enabled: false, error: "Refused" });
+    });
+
+    it("keeps the two switches independent: a pending consent write does not block or reorder transfers", async () => {
+        const { client, internals } = makeClient({
+            coordinatorConsent: { enabled: true },
+            coordinatorTransferConsent: { enabled: false },
+        });
+        internals.api!.putCoordinatorConsent.mockResolvedValue({ consent: false });
+        internals.api!.putCoordinatorTransferConsent.mockRejectedValue(new JournalApiError("Refused", 500));
+        await Promise.all([client.setCoordinatorConsent(false), client.setCoordinatorTransferConsent(true)]);
+        expect(client.getSnapshot().coordinatorConsent).toEqual({ enabled: false });
+        expect(client.getSnapshot().coordinatorTransferConsent?.enabled).toBeUndefined();
+        expect(client.getSnapshot().coordinatorTransferConsent?.error).toBe("Refused");
+    });
+
+    it("a GET that lands after a tap does not overwrite it", async () => {
+        const { client, internals } = makeClient({ coordinatorTransferConsent: { enabled: false } });
+        let answer!: (body: unknown) => void;
+        internals.api!.coordinator.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        internals.api!.putCoordinatorTransferConsent.mockResolvedValue({ transfer_consent: true });
+        const load = client.loadCoordinatorConsent();
+        await client.setCoordinatorTransferConsent(true);
+        answer({ convo_id: null, consent: true, transfer_consent: false });
+        await load;
+        expect(client.getSnapshot().coordinatorTransferConsent?.enabled).toBe(true);
+    });
+});
+
+describe("Coordinator consent switches: reads racing writes", () => {
+    const cases = [
+        {
+            name: "transfer",
+            key: "coordinatorTransferConsent" as const,
+            other: "coordinatorConsent" as const,
+            put: "putCoordinatorTransferConsent" as const,
+            set: "setCoordinatorTransferConsent" as const,
+            field: "transfer_consent",
+            otherField: "consent",
+        },
+        {
+            name: "consent",
+            key: "coordinatorConsent" as const,
+            other: "coordinatorTransferConsent" as const,
+            put: "putCoordinatorConsent" as const,
+            set: "setCoordinatorConsent" as const,
+            field: "consent",
+            otherField: "transfer_consent",
+        },
+    ];
+
+    for (const c of cases) {
+        it(`${c.name}: a GET sent while a write is pending cannot restore the old value after it commits`, async () => {
+            const { client, internals } = makeClient({
+                [c.key]: { enabled: false },
+                [c.other]: { enabled: false },
+            });
+            let commit!: (body: unknown) => void;
+            internals.api![c.put].mockReturnValue(new Promise((resolve) => (commit = resolve)));
+            let answer!: (body: unknown) => void;
+            internals.api!.coordinator.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+            const write = client[c.set](true);
+            const load = client.loadCoordinatorConsent();
+            // The journal read the old value, then the write committed, then the GET answer arrived.
+            commit({ [c.field]: true });
+            await write;
+            answer({ convo_id: null, [c.field]: false, [c.otherField]: false });
+            await load;
+            expect(client.getSnapshot()[c.key]?.enabled).toBe(true);
+            // The other switch is judged on its own: its read still lands.
+            expect(client.getSnapshot()[c.other]?.enabled).toBe(false);
+        });
+
+        it(`${c.name}: a GET answering while a write is still pending does not replace the pick`, async () => {
+            const { client, internals } = makeClient({ [c.key]: { enabled: false } });
+            let commit!: (body: unknown) => void;
+            internals.api![c.put].mockReturnValue(new Promise((resolve) => (commit = resolve)));
+            const write = client[c.set](true);
+            internals.api!.coordinator.mockResolvedValue({ convo_id: null, [c.field]: false });
+            await client.loadCoordinatorConsent();
+            expect(client.getSnapshot()[c.key]?.enabled).toBe(true);
+            commit({ [c.field]: true });
+            await write;
+            expect(client.getSnapshot()[c.key]?.enabled).toBe(true);
+        });
+
+        it(`${c.name}: a write pending at sign-out does not hold up the next session's writes`, async () => {
+            const { client, internals } = makeClient({ [c.key]: { enabled: false } });
+            internals.api![c.put].mockReturnValue(new Promise(() => undefined)); // never settles
+            void client[c.set](true);
+            await flush();
+            await client.logout();
+
+            const { client: next, internals: nextInternals } = makeClient({ [c.key]: { enabled: false } });
+            void next;
+            // Same client instance, new session.
+            (internals as unknown as { api?: ApiMock }).api = nextInternals.api;
+            internals.state = { ...client.getSnapshot(), phase: "signed-in", [c.key]: { enabled: false } };
+            nextInternals.api![c.put].mockResolvedValue({ [c.field]: true });
+            await client[c.set](true);
+            expect(nextInternals.api![c.put]).toHaveBeenCalledWith(true);
+            expect(client.getSnapshot()[c.key]).toEqual({ enabled: true });
+        });
+    }
 });
 
 describe("Coordinator routines", () => {
