@@ -271,9 +271,10 @@ describe("runsInstalled", () => {
 });
 
 describe("unregisterAppWorker (the off switch, page side)", () => {
-    function worker(registration?: { scriptURL: string; subscription: unknown }) {
+    function worker(registration?: { scriptURL: string; subscription: unknown; scope?: string }) {
         const unregister = jest.fn(async () => true);
         const found = registration && {
+            scope: registration.scope ?? "https://example.com/app/",
             active: { scriptURL: registration.scriptURL },
             pushManager: { getSubscription: async () => registration.subscription },
             unregister,
@@ -287,6 +288,13 @@ describe("unregisterAppWorker (the off switch, page side)", () => {
         await unregisterAppWorker(w.serviceWorker, "/app/");
         expect(w.getRegistration).toHaveBeenCalledWith("/app/");
         expect(w.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves alone another app's registration higher up the origin", async () => {
+        const w = worker({ scriptURL: "https://example.com/sw.js", subscription: null, scope: "https://example.com/" });
+        await unregisterAppWorker(w.serviceWorker, "/app/");
+        expect(w.getRegistration).toHaveBeenCalledWith("/app/");
+        expect(w.unregister).not.toHaveBeenCalled();
     });
 
     it("keeps a registration web push uses", async () => {

@@ -45,6 +45,8 @@ export function registerAppWorker(environment: AppWorkerEnvironment): boolean {
 }
 
 interface AppWorkerRegistration {
+    /** The registration's scope as an absolute URL. */
+    scope: string;
     active?: { scriptURL: string } | null;
     pushManager?: { getSubscription(): Promise<unknown> };
     unregister(): Promise<boolean>;
@@ -70,7 +72,9 @@ export async function unregisterAppWorker(
     }
     try {
         const registration = scope === null ? undefined : await serviceWorker?.getRegistration(scope);
-        if (!registration) return;
+        // getRegistration matches the longest scope prefix, so it can return a registration of
+        // some other app higher up the origin (say "/" when Matron runs at /app/). Only remove ours.
+        if (!registration || registration.scope !== new URL(scope!, registration.scope).href) return;
         if (registration.active && (await workerServesPush(registration.active.scriptURL, registration))) return;
         await registration.unregister();
     } catch {
