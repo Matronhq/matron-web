@@ -47,7 +47,6 @@ export function shellRequestKind(
 interface CacheLike {
     match(request: unknown): Promise<unknown>;
     put(request: unknown, response: unknown): Promise<void>;
-    addAll(requests: string[]): Promise<void>;
 }
 
 interface ResponseLike {
@@ -69,7 +68,7 @@ export interface ShellWorkerScope {
         keys(): Promise<string[]>;
         delete(name: string): Promise<boolean>;
     };
-    fetch(request: unknown): Promise<ResponseLike>;
+    fetch(request: unknown, init?: { cache?: "reload" }): Promise<ResponseLike>;
     addEventListener(type: string, listener: (event: never) => void): void;
 }
 
@@ -82,10 +81,21 @@ export function installShellHandlers(scope: ShellWorkerScope, shell: readonly st
     const pageUrl = new URL("./", scope.registration.scope).href;
 
     scope.addEventListener("install", (event: { waitUntil(promise: Promise<unknown>): void }) => {
+        // Fetch past the HTTP cache: a page the server lets browsers keep for long would otherwise
+        // be stored as the offline shell even after a new build is deployed.
         event.waitUntil(
-            scope.caches
-                .open(cacheName)
-                .then((cache) => cache.addAll(shell.map((path) => new URL(path, scope.registration.scope).href))),
+            (async () => {
+                const cache = await scope.caches.open(cacheName);
+                const fetched = await Promise.all(
+                    shell.map(async (path) => {
+                        const url = new URL(path, scope.registration.scope).href;
+                        const response = await scope.fetch(url, { cache: "reload" });
+                        if (!response.ok) throw new Error(`Shell file ${url} could not be fetched`);
+                        return [url, response] as const;
+                    }),
+                );
+                for (const [url, response] of fetched) await cache.put(url, response);
+            })(),
         );
     });
 

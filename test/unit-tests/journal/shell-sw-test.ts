@@ -47,7 +47,9 @@ describe("shellRequestKind", () => {
     });
 });
 
-function fakeWorker(network: (url: string) => Promise<{ ok: boolean; type: string; body: string }>) {
+function fakeWorker(
+    network: (url: string, init?: { cache?: string }) => Promise<{ ok: boolean; type: string; body: string }>,
+) {
     const stores = new Map<string, Map<string, unknown>>();
     const listeners = new Map<string, (event: never) => void>();
     const keyOf = (request: unknown) => (typeof request === "string" ? request : (request as { url: string }).url);
@@ -61,15 +63,12 @@ function fakeWorker(network: (url: string) => Promise<{ ok: boolean; type: strin
                 return {
                     match: async (request) => store.get(keyOf(request)),
                     put: async (request, value) => void store.set(keyOf(request), value),
-                    addAll: async (urls) => {
-                        for (const url of urls) store.set(url, response(await network(url)));
-                    },
                 };
             },
             keys: async () => [...stores.keys()],
             delete: async (name) => stores.delete(name),
         },
-        fetch: async (request) => response(await network(keyOf(request))),
+        fetch: async (request, init) => response(await network(keyOf(request), init)),
         addEventListener: (type, listener) => void listeners.set(type, listener),
     };
     const fire = async (type: string, event: Record<string, unknown>) => {
@@ -113,6 +112,25 @@ describe("installShellHandlers", () => {
             body: string;
         };
         expect(asset.body).toBe(scopeUrl + "assets/main.0123abcd.js");
+    });
+
+    it("fetches the shell past the HTTP cache, and fails the install if a file is missing", async () => {
+        const network = jest.fn(async (url: string, _init?: { cache?: string }) => ({
+            ok: !url.includes("gone"),
+            type: "basic",
+            body: url,
+        }));
+        const { scope, stores, fire } = fakeWorker(network);
+        installShellHandlers(scope, ["./", "assets/main.0123abcd.js"], "a");
+        await fire("install", {});
+        expect(network.mock.calls).toEqual([
+            [scopeUrl, { cache: "reload" }],
+            [scopeUrl + "assets/main.0123abcd.js", { cache: "reload" }],
+        ]);
+
+        installShellHandlers(scope, ["./", "assets/gone.0123abcd.js"], "b");
+        await expect(fire("install", {})).rejects.toThrow("could not be fetched");
+        expect(stores.get(SHELL_CACHE_PREFIX + "b")?.size ?? 0).toBe(0);
     });
 
     it("leaves API and journal requests to the network and caches nothing for them", async () => {
