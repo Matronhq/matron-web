@@ -170,9 +170,18 @@ export async function workerServesPush(
     }
 }
 
+/** Deletes the caches the shell made (named with SHELL_CACHE_PREFIX) and leaves any other cache alone. */
+export async function deleteShellCaches(caches: {
+    keys(): Promise<string[]>;
+    delete(name: string): Promise<boolean>;
+}): Promise<void> {
+    const names = await caches.keys();
+    await Promise.all(names.filter((name) => name.startsWith(SHELL_CACHE_PREFIX)).map((name) => caches.delete(name)));
+}
+
 /**
  * The off switch (OFFLINE_SHELL_OFF=1 at build time, see webpack.config.mjs). This worker replaces
- * the shell worker as soon as it installs, deletes every cache the shell made and has no fetch
+ * the shell worker as soon as it installs, deletes the shell's caches (no other cache) and has no fetch
  * handler, so nothing is served from a cache. It then unregisters itself unless web push still
  * uses the registration, in which case it stays as a push-only worker. Open pages are not
  * reloaded: without a fetch handler, their requests already go straight to the network.
@@ -184,8 +193,7 @@ export function installShellOffHandlers(scope: ShellOffWorkerScope): void {
     scope.addEventListener("activate", (event: { waitUntil(promise: Promise<unknown>): void }) =>
         event.waitUntil(
             (async () => {
-                const names = await scope.caches.keys();
-                await Promise.all(names.map((name) => scope.caches.delete(name)));
+                await deleteShellCaches(scope.caches);
                 if (!(await workerServesPush(scope.location.href, scope.registration)))
                     await scope.registration.unregister();
             })(),

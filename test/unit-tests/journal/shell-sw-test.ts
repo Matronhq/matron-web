@@ -195,13 +195,13 @@ describe("installShellOffHandlers", () => {
         return { scope, stores, listeners, fire };
     }
 
-    it("takes over at once, deletes every cache and unregisters, with no fetch handler", async () => {
+    it("takes over at once, deletes the shell caches and unregisters, with no fetch handler", async () => {
         const { scope, stores, listeners, fire } = offWorker(scopeUrl + "sw.js", null);
         expect(listeners.has("fetch")).toBe(false);
         await fire("install");
         expect(scope.skipWaiting).toHaveBeenCalled();
         await fire("activate");
-        expect(stores.size).toBe(0);
+        expect([...stores]).toEqual(["other"]);
         expect(scope.registration.unregister).toHaveBeenCalledTimes(1);
     });
 
@@ -212,7 +212,7 @@ describe("installShellOffHandlers", () => {
         ] as const) {
             const { scope, stores, fire } = offWorker(scriptUrl, subscription);
             await fire("activate");
-            expect(stores.size).toBe(0);
+            expect([...stores]).toEqual(["other"]);
             expect(scope.registration.unregister).not.toHaveBeenCalled();
         }
     });
