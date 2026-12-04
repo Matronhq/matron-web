@@ -8,24 +8,13 @@ Please see LICENSE files in the repository root for full details.
 import { workerServesPush } from "./shell-sw";
 import { pushScope } from "./web-push";
 
-interface AppWorkerRegistration {
-    active?: { scriptURL: string } | null;
-    pushManager?: { getSubscription(): Promise<unknown> };
-    unregister(): Promise<boolean>;
-}
-
 interface AppWorkerEnvironment {
-    serviceWorker?: {
-        register(url: string, options: { scope: string }): Promise<unknown>;
-        getRegistration?(scope: string): Promise<AppWorkerRegistration | undefined>;
-    };
+    serviceWorker?: { register(url: string, options: { scope: string }): Promise<unknown> };
     publicPath: string;
     production: boolean;
     /** The page runs as the installed app (display-mode: standalone), not in a browser tab. */
     standalone: boolean;
     pageUrl: string;
-    /** The build's off switch for the offline shell (OFFLINE_SHELL_OFF=1). */
-    shellOff?: boolean;
 }
 
 /**
@@ -34,16 +23,9 @@ interface AppWorkerEnvironment {
  * worker from this; turning on web push still registers it there. Browsers offer the install
  * without a worker. It is the same script and scope that web
  * push registers, so the two share one registration. Returns whether it asked to register.
- *
- * With the off switch on it registers nothing and removes the page's registration instead, unless
- * web push still uses it (then the new sw.js keeps it as a push-only worker with no caches).
  */
 export function registerAppWorker(environment: AppWorkerEnvironment): boolean {
     const scope = pushScope(environment.publicPath);
-    if (environment.shellOff) {
-        if (scope !== null) void unregisterAppWorker(environment.serviceWorker, scope);
-        return false;
-    }
     if (!environment.production || !environment.standalone || !environment.serviceWorker || scope === null)
         return false;
     const scopeUrl = new URL(scope, environment.pageUrl);
@@ -53,13 +35,28 @@ export function registerAppWorker(environment: AppWorkerEnvironment): boolean {
     return true;
 }
 
-async function unregisterAppWorker(serviceWorker: AppWorkerEnvironment["serviceWorker"], scope: string): Promise<void> {
+interface AppWorkerRegistration {
+    active?: { scriptURL: string } | null;
+    pushManager?: { getSubscription(): Promise<unknown> };
+    unregister(): Promise<boolean>;
+}
+
+/**
+ * The page's side of the off switch (OFFLINE_SHELL_OFF=1, see index.tsx): instead of registering
+ * sw.js, removes the page's registration, unless web push still uses it (the new sw.js then keeps
+ * it as a push-only worker with no caches). Without worker support there is nothing to do.
+ */
+export async function unregisterAppWorker(
+    serviceWorker: { getRegistration(scope: string): Promise<AppWorkerRegistration | undefined> } | undefined,
+    publicPath: string,
+): Promise<void> {
+    const scope = pushScope(publicPath);
     try {
-        const registration = await serviceWorker?.getRegistration?.(scope);
+        const registration = scope === null ? undefined : await serviceWorker?.getRegistration(scope);
         if (!registration) return;
         if (registration.active && (await workerServesPush(registration.active.scriptURL, registration))) return;
         await registration.unregister();
     } catch {
-        /* Nothing to remove, or the browser refused; the new sw.js removes itself on activate. */
+        /* The browser refused; the new sw.js removes itself on activate anyway. */
     }
 }
