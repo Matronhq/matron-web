@@ -25,7 +25,12 @@ import { IDBFactory } from "fake-indexeddb";
 
 import { MatronJournalClient } from "../../../src/journal/client";
 import { ToolStream } from "../../../src/journal/components";
-import { JournalConnection, MAX_CLIENT_REPLAY, WELCOME_TIMEOUT_MS } from "../../../src/journal/connection";
+import {
+    JournalConnection,
+    MAX_CLIENT_REPLAY,
+    RECONNECTING_NOTICE,
+    WELCOME_TIMEOUT_MS,
+} from "../../../src/journal/connection";
 import { JournalDatabase } from "../../../src/journal/database";
 import type { JournalEphemeralFrame, JournalEvent, ToolStreamState } from "../../../src/journal/types";
 
@@ -804,7 +809,8 @@ describe("client replay valve", () => {
         await welcomedAt(0, MAX_CLIENT_REPLAY + 1, cb);
         await settle();
 
-        expect(cb.onState).toHaveBeenCalledWith("connecting", "snapshot failed");
+        expect(cb.onState).toHaveBeenCalledWith("connecting", RECONNECTING_NOTICE);
+        expect(warn).toHaveBeenCalledWith("matron:connection", { state: "connecting", reason: "snapshot failed" });
         expect(warn).toHaveBeenCalledWith("matron:resync", { event: "snapshot_failed" });
         jest.advanceTimersByTime(60_000);
         await settle();
