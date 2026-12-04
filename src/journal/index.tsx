@@ -38,6 +38,7 @@ window.addEventListener(
             serviceWorker: navigator.serviceWorker,
             publicPath: process.env.PUBLIC_PATH || "/",
             production: process.env.NODE_ENV === "production",
+            standalone: window.matchMedia?.("(display-mode: standalone)").matches ?? false,
             pageUrl: location.href,
         }),
     { once: true },

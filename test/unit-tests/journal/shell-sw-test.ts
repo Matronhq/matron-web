@@ -155,16 +155,17 @@ describe("installShellHandlers", () => {
 });
 
 describe("registerAppWorker", () => {
-    const base = { publicPath: "/app/", production: true, pageUrl: "https://example.com/app/u/x" };
+    const base = { publicPath: "/app/", production: true, standalone: true, pageUrl: "https://example.com/app/u/x" };
 
-    it("registers sw.js at the app scope in production", () => {
+    it("registers sw.js at the app scope in the installed app", () => {
         const register = jest.fn(async () => undefined);
         expect(registerAppWorker({ ...base, serviceWorker: { register } })).toBe(true);
         expect(register).toHaveBeenCalledWith("https://example.com/app/sw.js", { scope: "/app/" });
     });
 
-    it("does nothing in development, without workers, or for assets on another origin", () => {
+    it("does nothing in a browser tab, in development, without workers, or for assets on another origin", () => {
         const register = jest.fn(async () => undefined);
+        expect(registerAppWorker({ ...base, standalone: false, serviceWorker: { register } })).toBe(false);
         expect(registerAppWorker({ ...base, production: false, serviceWorker: { register } })).toBe(false);
         expect(registerAppWorker({ ...base, serviceWorker: undefined })).toBe(false);
         expect(
