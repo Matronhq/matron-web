@@ -510,11 +510,15 @@ function CoordinatorSettings({
                         />
                     </div>
                 )}
-                {keyLock === true ? (
-                    <p className="mj_SettingsSheet_help mj_SettingsSheet_lockNote" data-setting="approval-lock">
-                        {COORDINATOR_LOCKED}
+                {keyLock === true || (keyLock === undefined && !keysError) ? (
+                    <p
+                        className="mj_SettingsSheet_help mj_SettingsSheet_lockNote"
+                        data-setting="approval-lock"
+                        role="status"
+                    >
+                        {keyLock ? COORDINATOR_LOCKED : "Checking…"}
                     </p>
-                ) : keyLock === undefined && keysError ? (
+                ) : keyLock === undefined ? (
                     <p
                         className="mj_SettingsSheet_help mj_SettingsSheet_lockNote mj_SettingsSheet_lockNote_retry"
                         data-setting="approval-lock"
@@ -529,10 +533,6 @@ function CoordinatorSettings({
                         >
                             Retry
                         </button>
-                    </p>
-                ) : keyLock === undefined ? (
-                    <p className="mj_SettingsSheet_help mj_SettingsSheet_lockNote" data-setting="approval-lock">
-                        Checking…
                     </p>
                 ) : null}
                 {onOpenRoutines && (
