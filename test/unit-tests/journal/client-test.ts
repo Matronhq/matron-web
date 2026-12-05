@@ -542,6 +542,34 @@ describe("MatronJournalClient state handling", () => {
         });
     });
 
+    it("rejects a resync snapshot request that never settles, so the retry ladder takes over", async () => {
+        jest.useFakeTimers();
+        try {
+            const client = new MatronJournalClient();
+            const state = internals(client);
+            const database = fakeDatabase();
+            let signal: AbortSignal | undefined;
+            state.state = signedInState(client);
+            state.database = database;
+            state.api = {
+                snapshot: jest.fn((s?: AbortSignal) => {
+                    signal = s;
+                    return new Promise(() => undefined);
+                }),
+            };
+
+            const done = state.replaceSnapshot();
+            const outcome = expect(done).rejects.toThrow("snapshot timeout");
+            await jest.advanceTimersByTimeAsync(30_000);
+            await outcome;
+
+            expect(signal?.aborted).toBe(true);
+            expect(database.replaceWithSnapshot).not.toHaveBeenCalled();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it("aborts an in-flight upload when a required snapshot first reveals its convo is a child", async () => {
         const client = new MatronJournalClient();
         const state = internals(client);
