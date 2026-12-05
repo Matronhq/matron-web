@@ -345,6 +345,14 @@ export function uploadTimeoutMsFor(sizeBytes: number): number {
 }
 
 // Client-local per-session flag stores. Archive key string is UNCHANGED (zero migration).
+// Per-store health flags (see the storeHydrated / storeWritable fields), all set to `value`.
+const allStores = (value: boolean) => ({
+    archive: value,
+    pinned: value,
+    favorite: value,
+    unread: value,
+    collapsed: value,
+});
 export const archiveStore: IdSetStore = makeIdSetStore(
     "matron_journal_archived_conversations_v1",
     "archived-conversations",
@@ -832,8 +840,8 @@ export class MatronJournalClient {
     // Convo whose watchdog fired and put RPC_CREATE_STALLED_NOTICE up; a later frame for it lifts it.
     private rpcCreateStalledConvo?: string;
     private storageListener?: (event: StorageEvent) => void;
-    private storeHydrated = { archive: true, pinned: true, favorite: true, unread: true, collapsed: true };
-    private storeWritable = { archive: true, pinned: true, favorite: true, unread: true, collapsed: true };
+    private storeHydrated = allStores(true);
+    private storeWritable = allStores(true);
     // The one-time carry-over of browser-local pins to the journal: one run at a time, retried
     // after a failure (the localStorage flag makes a finished import once per server+user).
     private pinImportStarted = false;
@@ -857,10 +865,6 @@ export class MatronJournalClient {
         this.suspendGuard = guard;
     }
 
-    private allStorageHealthy(): boolean {
-        return Object.values(this.storeHydrated).every(Boolean) && Object.values(this.storeWritable).every(Boolean);
-    }
-
     private logStorageDiag(
         event: "read_fail" | "write_fail" | "degrade" | "recover",
         store: string,
@@ -871,7 +875,9 @@ export class MatronJournalClient {
     }
 
     private storageUnavailable(store: string): boolean {
-        const unavailable = !this.allStorageHealthy();
+        const unavailable = ![...Object.values(this.storeHydrated), ...Object.values(this.storeWritable)].every(
+            Boolean,
+        );
         if (unavailable !== Boolean(this.state.preferencesUnavailable)) {
             this.logStorageDiag(unavailable ? "degrade" : "recover", store, !unavailable);
         }
@@ -2025,7 +2031,7 @@ export class MatronJournalClient {
             try {
                 this.patch({ sendTick: this.state.sendTick + 1 });
             } catch (error) {
-                console.warn("matron: post-send state update failed (message still queued)", error);
+                console.warn("matron: post-send state update failed", error);
             }
         }
         // Everything after the durable write is best-effort and must never reject sendMessage or
@@ -2034,13 +2040,13 @@ export class MatronJournalClient {
             try {
                 await this.refreshSelectedConversation(conversationId);
             } catch (error) {
-                console.warn("matron: post-send refresh failed (message still queued)", error);
+                console.warn("matron: post-send refresh failed", error);
             }
         })();
         try {
             this.sendPendingMessage(message, connection);
         } catch (error) {
-            console.warn("matron: post-send dispatch threw (message still queued)", error);
+            console.warn("matron: post-send dispatch threw", error);
         }
         return true;
     }
@@ -3849,7 +3855,7 @@ export class MatronJournalClient {
     // A pending refresh turns timed_out at expires_at without any frame: refetch just after it so
     // the card stops saying "Refreshing…" and offers to try again.
     private scheduleBriefingExpiry(latest: BriefingLatest): void {
-        if (this.briefingExpiryTimer !== undefined) window.clearTimeout(this.briefingExpiryTimer);
+        window.clearTimeout(this.briefingExpiryTimer);
         this.briefingExpiryTimer = undefined;
         const expiresAt = latest.refresh?.state === "pending" ? latest.refresh.expires_at : undefined;
         if (expiresAt === undefined) return;
@@ -4511,6 +4517,19 @@ export class MatronJournalClient {
      */
     public reconnect(): void {
         this.connection?.reconnectNow();
+    }
+
+    /** Snapshot GET that aborts and rejects with `message` after `ms`. */
+    private snapshotWithin(api: JournalApi, ms: number, message: string): Promise<SnapshotResponse> {
+        const controller = new AbortController();
+        let timer: number | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timer = window.setTimeout(() => {
+                controller.abort();
+                reject(new Error(message));
+            }, ms);
+        });
+        return Promise.race([api.snapshot(controller.signal), timeout]).finally(() => window.clearTimeout(timer));
     }
 
     public async loadMemories(): Promise<void> {
@@ -5450,7 +5469,7 @@ export class MatronJournalClient {
         this.stagedPins = null;
         this.archiveOnJournal = readArchiveSince(session) !== undefined;
         this.settingsConfirmed = undefined;
-        this.storeHydrated = { archive: true, pinned: true, favorite: true, unread: true, collapsed: true };
+        this.storeHydrated = allStores(true);
         const writeProbeKey = `${archiveStore.storageKey(session)}:__wprobe__`;
         let storeWritable = false;
         try {
@@ -5460,13 +5479,7 @@ export class MatronJournalClient {
         } catch {
             // The bootstrap reads below may still succeed, but writes are unavailable.
         }
-        this.storeWritable = {
-            archive: storeWritable,
-            pinned: storeWritable,
-            favorite: storeWritable,
-            unread: storeWritable,
-            collapsed: storeWritable,
-        };
+        this.storeWritable = allStores(storeWritable);
         for (const controller of this.inFlightUploads.values()) controller.abort();
         this.inFlightUploads.clear();
         this.uploadConvos.clear();
@@ -5499,21 +5512,9 @@ export class MatronJournalClient {
                 !(await this.database.backfillDone()) &&
                 (typeof this.database.outcomeBackfillDue !== "function" || (await this.database.outcomeBackfillDue()))
             ) {
-                const snapshotController = new AbortController();
-                let timeoutTimer: number;
-                const timeout = new Promise<never>((_resolve, reject) => {
-                    timeoutTimer = window.setTimeout(() => {
-                        snapshotController.abort();
-                        reject(new Error("snapshot backfill timeout"));
-                    }, BACKFILL_SNAPSHOT_TIMEOUT_MS);
-                });
-                try {
-                    await this.database.backfillParentLinks(
-                        await Promise.race([this.api.snapshot(snapshotController.signal), timeout]),
-                    );
-                } finally {
-                    window.clearTimeout(timeoutTimer!);
-                }
+                await this.database.backfillParentLinks(
+                    await this.snapshotWithin(this.api, BACKFILL_SNAPSHOT_TIMEOUT_MS, "snapshot backfill timeout"),
+                );
             }
         } catch (error) {
             const permanent = error instanceof Error && error.message.startsWith("malformed");
@@ -5542,38 +5543,12 @@ export class MatronJournalClient {
 
         const conversations = await this.database.conversations();
         const storedConversationId = storedSelectedConversation(session);
-        const archiveRead = archiveStore.read(session);
-        const pinnedRead = pinnedStore.read(session);
-        const favoriteRead = favoriteStore.read(session);
-        const unreadRead = unreadStore.read(session);
-        const collapsedRead = collapsedSubagentStore.read(session);
-        this.storeHydrated.archive = archiveRead.ok;
-        this.storeHydrated.pinned = pinnedRead.ok;
-        this.storeHydrated.favorite = favoriteRead.ok;
-        this.storeHydrated.unread = unreadRead.ok;
-        this.storeHydrated.collapsed = collapsedRead.ok;
-        if (!archiveRead.ok) this.logStorageDiag("read_fail", "archive", false);
-        if (!pinnedRead.ok) this.logStorageDiag("read_fail", "pinned", false);
-        if (!favoriteRead.ok) this.logStorageDiag("read_fail", "favorite", false);
-        if (!unreadRead.ok) this.logStorageDiag("read_fail", "unread", false);
-        if (!collapsedRead.ok) this.logStorageDiag("read_fail", "collapsed", false);
-        const bootstrapTransitionStore = !archiveRead.ok
-            ? "archive"
-            : !pinnedRead.ok
-              ? "pinned"
-              : !favoriteRead.ok
-                ? "favorite"
-                : !unreadRead.ok
-                  ? "unread"
-                  : !collapsedRead.ok
-                    ? "collapsed"
-                    : "all";
-        const bootstrapReadFailed = this.storageUnavailable(bootstrapTransitionStore);
-        const archivedIds = archiveRead.ids;
-        const pinnedIds = pinnedRead.ids;
-        const favoriteIds = favoriteRead.ids;
-        const unreadOverrideIds = unreadRead.ids;
-        const collapsedSubagentParentIds = collapsedRead.ids;
+        const archivedIds = this.rereadIds(session, "archive", archiveStore, new Set());
+        const pinnedIds = this.rereadIds(session, "pinned", pinnedStore, new Set());
+        const favoriteIds = this.rereadIds(session, "favorite", favoriteStore, new Set());
+        const unreadOverrideIds = this.rereadIds(session, "unread", unreadStore, new Set());
+        const collapsedSubagentParentIds = this.rereadIds(session, "collapsed", collapsedSubagentStore, new Set());
+        const bootstrapReadFailed = this.storageUnavailable(this.firstUnreadableStore());
         const selectedConversation = firstSelectableConversation(
             conversations,
             storedConversationId,
@@ -5608,57 +5583,30 @@ export class MatronJournalClient {
                 if (!next || next.token !== currentSession.token) void this.logout("You signed out in another tab.");
                 return;
             }
-            if (event.key === archiveStore.storageKey(currentSession)) {
-                const read = archiveStore.read(currentSession);
-                this.storeHydrated.archive = read.ok;
-                if (read.ok) this.storeWritable.archive = true;
-                if (!read.ok) this.logStorageDiag("read_fail", "archive", false);
-                this.patch({
-                    ...(read.ok ? { archivedIds: read.ids } : {}),
-                    preferencesUnavailable: this.storageUnavailable("archive"),
-                });
-                if (read.ok && this.state.selectedConversationId && read.ids.has(this.state.selectedConversationId)) {
-                    this.clearSelection();
-                }
-            } else if (event.key === pinnedStore.storageKey(currentSession)) {
-                const read = pinnedStore.read(currentSession);
-                this.storeHydrated.pinned = read.ok;
-                if (read.ok) this.storeWritable.pinned = true;
-                if (!read.ok) this.logStorageDiag("read_fail", "pinned", false);
-                this.patch({
-                    ...(read.ok ? { pinnedIds: read.ids } : {}),
-                    preferencesUnavailable: this.storageUnavailable("pinned"),
-                });
-            } else if (event.key === favoriteStore.storageKey(currentSession)) {
-                const read = favoriteStore.read(currentSession);
-                this.storeHydrated.favorite = read.ok;
-                if (read.ok) this.storeWritable.favorite = true;
-                if (!read.ok) this.logStorageDiag("read_fail", "favorite", false);
-                this.patch({
-                    ...(read.ok ? { favoriteIds: read.ids } : {}),
-                    preferencesUnavailable: this.storageUnavailable("favorite"),
-                });
-            } else if (event.key === unreadStore.storageKey(currentSession)) {
-                const read = unreadStore.read(currentSession);
-                this.storeHydrated.unread = read.ok;
-                if (read.ok) this.storeWritable.unread = true;
-                if (!read.ok) this.logStorageDiag("read_fail", "unread", false);
-                this.patch({
-                    ...(read.ok ? { unreadOverrideIds: read.ids } : {}),
-                    preferencesUnavailable: this.storageUnavailable("unread"),
-                });
-            } else if (event.key === collapsedSubagentStore.storageKey(currentSession)) {
-                const read = collapsedSubagentStore.read(currentSession);
-                this.storeHydrated.collapsed = read.ok;
-                if (read.ok) this.storeWritable.collapsed = true;
-                if (!read.ok) this.logStorageDiag("read_fail", "collapsed", false);
-                this.patch({
-                    ...(read.ok ? { collapsedSubagentParentIds: read.ids } : {}),
-                    preferencesUnavailable: this.storageUnavailable("collapsed"),
-                });
-                // Mirror the local toggle: a cross-tab collapse can hide the selected child too.
-                if (read.ok) this.foldSelectionUnderCollapsedParent();
-            }
+            const flagStore = (
+                [
+                    ["archive", archiveStore, "archivedIds"],
+                    ["pinned", pinnedStore, "pinnedIds"],
+                    ["favorite", favoriteStore, "favoriteIds"],
+                    ["unread", unreadStore, "unreadOverrideIds"],
+                    ["collapsed", collapsedSubagentStore, "collapsedSubagentParentIds"],
+                ] as const
+            ).find(([, store]) => event.key === store.storageKey(currentSession));
+            if (!flagStore) return;
+            const [key, store, field] = flagStore;
+            const read = store.read(currentSession);
+            this.storeHydrated[key] = read.ok;
+            if (read.ok) this.storeWritable[key] = true;
+            else this.logStorageDiag("read_fail", key, false);
+            this.patch({
+                ...(read.ok ? { [field]: read.ids } : {}),
+                preferencesUnavailable: this.storageUnavailable(key),
+            });
+            if (!read.ok) return;
+            const selected = this.state.selectedConversationId;
+            if (key === "archive" && selected && read.ids.has(selected)) this.clearSelection();
+            // Mirror the local toggle: a cross-tab collapse can hide the selected child too.
+            if (key === "collapsed") this.foldSelectionUnderCollapsedParent();
         };
         window.addEventListener("storage", this.storageListener);
         this.emit();
@@ -5785,38 +5733,7 @@ export class MatronJournalClient {
     }
 
     private setArchived(conversationId: string, archived: boolean): void {
-        const session = this.state.session;
-        if (!session) return;
-        const current = archiveStore.read(session);
-        this.storeHydrated.archive = current.ok;
-        if (!current.ok) {
-            this.logStorageDiag("read_fail", "archive", false);
-            this.patch({
-                controlError: "Couldn't read saved archive — device storage unavailable.",
-                preferencesUnavailable: this.storageUnavailable("archive"),
-            });
-            return;
-        }
-        const next = new Set(current.ids);
-        if (archived) next.add(conversationId);
-        else next.delete(conversationId);
-        try {
-            archiveStore.write(session, next);
-        } catch {
-            this.storeWritable.archive = false;
-            this.logStorageDiag("write_fail", "archive", false);
-            this.patch({
-                controlError: "Couldn't save — device storage is full or unavailable.",
-                preferencesUnavailable: this.storageUnavailable("archive"),
-            });
-            return;
-        }
-        this.storeWritable.archive = true;
-        this.patch({
-            archivedIds: next,
-            controlError: undefined,
-            preferencesUnavailable: this.storageUnavailable("archive"),
-        });
+        if (!this.setFlag(archiveStore, "archivedIds", conversationId, archived)) return;
         if (archived && conversationId === this.state.selectedConversationId) this.clearSelection();
         if (this.archiveOnJournal) void this.sendArchive(conversationId, archived);
     }
@@ -5932,39 +5849,27 @@ export class MatronJournalClient {
 
     private setFlag(
         store: IdSetStore,
-        stateKey: "pinnedIds" | "favoriteIds" | "unreadOverrideIds" | "collapsedSubagentParentIds",
+        stateKey: "archivedIds" | "pinnedIds" | "favoriteIds" | "unreadOverrideIds" | "collapsedSubagentParentIds",
         id: string,
         on: boolean,
     ): boolean {
         const session = this.state.session;
         if (!session) return false;
 
-        let storeName: "pinned" | "favorite" | "unread" | "collapsed";
-        switch (stateKey) {
-            case "pinnedIds":
-                storeName = "pinned";
-                break;
-            case "favoriteIds":
-                storeName = "favorite";
-                break;
-            case "unreadOverrideIds":
-                storeName = "unread";
-                break;
-            case "collapsedSubagentParentIds":
-                storeName = "collapsed";
-                break;
-            default: {
-                const _exhaustive: never = stateKey;
-                throw new Error(`unmapped stateKey: ${_exhaustive}`);
-            }
-        }
+        const storeName = {
+            archivedIds: "archive",
+            pinnedIds: "pinned",
+            favoriteIds: "favorite",
+            unreadOverrideIds: "unread",
+            collapsedSubagentParentIds: "collapsed",
+        }[stateKey] as "archive" | "pinned" | "favorite" | "unread" | "collapsed";
 
         const current = store.read(session);
         this.storeHydrated[storeName] = current.ok;
         if (!current.ok) {
             this.logStorageDiag("read_fail", storeName, false);
             this.patch({
-                controlError: "Couldn't read saved preference — device storage unavailable.",
+                controlError: `Couldn't read saved ${storeName === "archive" ? "archive" : "preference"} — device storage unavailable.`,
                 preferencesUnavailable: this.storageUnavailable(storeName),
             });
             return false;
@@ -6006,10 +5911,6 @@ export class MatronJournalClient {
         );
     }
 
-    private logRpcCreateDiag(event: "sync_watchdog_fire", conversationId: string): void {
-        console.warn("matron:rpc-create", { event, convo_id: conversationId });
-    }
-
     private armRpcCreateWatchdog(conversationId: string): void {
         // A create for a different convo supersedes an older convo's stall notice.
         if (this.rpcCreateStalledConvo !== undefined && this.rpcCreateStalledConvo !== conversationId) {
@@ -6035,14 +5936,14 @@ export class MatronJournalClient {
             // Never replace an error already on screen (e.g. the first-task send refused while the
             // convo was still unknown): the later clear would then hide that failure too.
             if (this.state.connectionError) return;
-            this.logRpcCreateDiag("sync_watchdog_fire", conversationId);
+            console.warn("matron:rpc-create", { event: "sync_watchdog_fire", convo_id: conversationId });
             this.rpcCreateStalledConvo = conversationId;
             this.patch({ connectionError: RPC_CREATE_STALLED_NOTICE });
         }, RPC_CREATE_WATCHDOG_MS);
     }
 
     private cancelRpcCreateTimer(): void {
-        if (this.rpcCreateWatchdog !== undefined) window.clearTimeout(this.rpcCreateWatchdog);
+        window.clearTimeout(this.rpcCreateWatchdog);
         this.rpcCreateWatchdog = undefined;
         this.rpcCreateWatchdogConvo = undefined;
         this.rpcCreateWatchdogGen = undefined;
@@ -6063,6 +5964,24 @@ export class MatronJournalClient {
         if (conversationId === undefined || conversationId === this.rpcCreateStalledConvo) this.clearRpcCreateStall();
         if (conversationId !== undefined && this.rpcCreateWatchdogConvo !== conversationId) return;
         this.cancelRpcCreateTimer();
+    }
+
+    /** The first persisted store whose last read failed, else "all". */
+    private firstUnreadableStore(): string {
+        return Object.entries(this.storeHydrated).find(([, ok]) => !ok)?.[0] ?? "all";
+    }
+
+    /** Re-read one persisted id set after a resync; an unreadable store keeps the in-memory ids. */
+    private rereadIds(
+        session: NonNullable<ClientState["session"]>,
+        key: keyof typeof this.storeHydrated,
+        store: IdSetStore,
+        current: Set<string>,
+    ): Set<string> {
+        const read = store.read(session);
+        this.storeHydrated[key] = read.ok;
+        if (!read.ok) this.logStorageDiag("read_fail", key, false);
+        return read.ok ? read.ids : current;
     }
 
     private async replaceSnapshot(): Promise<void> {
@@ -6089,22 +6008,7 @@ export class MatronJournalClient {
             textStreams: {},
             toolStreams: {},
         });
-        const controller = new AbortController();
-        let timeoutTimer: number | undefined;
-        const timeout = new Promise<never>((_resolve, reject) => {
-            timeoutTimer = window.setTimeout(() => {
-                reject(new Error("snapshot timeout"));
-                controller.abort();
-            }, RESYNC_SNAPSHOT_TIMEOUT_MS);
-        });
-        const call = api.snapshot(controller.signal);
-        void call.catch(() => undefined);
-        let snapshot: SnapshotResponse;
-        try {
-            snapshot = await Promise.race([call, timeout]);
-        } finally {
-            window.clearTimeout(timeoutTimer);
-        }
+        const snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
         if (!owns()) return;
         await db.replaceWithSnapshot(snapshot);
         if (!owns()) return;
@@ -6115,38 +6019,17 @@ export class MatronJournalClient {
         let { archivedIds, pinnedIds, favoriteIds, unreadOverrideIds, collapsedSubagentParentIds } = this.state;
         const session = this.state.session;
         if (session) {
-            const archiveRead = archiveStore.read(session);
-            this.storeHydrated.archive = archiveRead.ok;
-            if (!archiveRead.ok) this.logStorageDiag("read_fail", "archive", false);
-            if (archiveRead.ok) archivedIds = archiveRead.ids;
-            const pinnedRead = pinnedStore.read(session);
-            this.storeHydrated.pinned = pinnedRead.ok;
-            if (!pinnedRead.ok) this.logStorageDiag("read_fail", "pinned", false);
-            if (pinnedRead.ok) pinnedIds = pinnedRead.ids;
-            const favoriteRead = favoriteStore.read(session);
-            this.storeHydrated.favorite = favoriteRead.ok;
-            if (!favoriteRead.ok) this.logStorageDiag("read_fail", "favorite", false);
-            if (favoriteRead.ok) favoriteIds = favoriteRead.ids;
-            const unreadRead = unreadStore.read(session);
-            this.storeHydrated.unread = unreadRead.ok;
-            if (!unreadRead.ok) this.logStorageDiag("read_fail", "unread", false);
-            if (unreadRead.ok) unreadOverrideIds = unreadRead.ids;
-            const collapsedRead = collapsedSubagentStore.read(session);
-            this.storeHydrated.collapsed = collapsedRead.ok;
-            if (!collapsedRead.ok) this.logStorageDiag("read_fail", "collapsed", false);
-            if (collapsedRead.ok) collapsedSubagentParentIds = collapsedRead.ids;
+            archivedIds = this.rereadIds(session, "archive", archiveStore, archivedIds);
+            pinnedIds = this.rereadIds(session, "pinned", pinnedStore, pinnedIds);
+            favoriteIds = this.rereadIds(session, "favorite", favoriteStore, favoriteIds);
+            unreadOverrideIds = this.rereadIds(session, "unread", unreadStore, unreadOverrideIds);
+            collapsedSubagentParentIds = this.rereadIds(
+                session,
+                "collapsed",
+                collapsedSubagentStore,
+                collapsedSubagentParentIds,
+            );
         }
-        const snapshotTransitionStore = !this.storeHydrated.archive
-            ? "archive"
-            : !this.storeHydrated.pinned
-              ? "pinned"
-              : !this.storeHydrated.favorite
-                ? "favorite"
-                : !this.storeHydrated.unread
-                  ? "unread"
-                  : !this.storeHydrated.collapsed
-                    ? "collapsed"
-                    : "all";
         const selectedConversation = firstSelectableConversation(
             conversations,
             previousSelection,
@@ -6163,7 +6046,7 @@ export class MatronJournalClient {
             unreadOverrideIds,
             collapsedSubagentParentIds,
             selectedConversationId: selectedConversation?.id,
-            preferencesUnavailable: this.storageUnavailable(snapshotTransitionStore),
+            preferencesUnavailable: this.storageUnavailable(this.firstUnreadableStore()),
         });
         // A snapshot can be the first place THIS tab observes a convo's parent link (→ read-only child).
         // Mirror the journal-event path and abort any in-flight upload to a now-child convo so it can't
@@ -6841,7 +6724,7 @@ export class MatronJournalClient {
         const previous = this.readHighWater.get(conversationId) ?? 0;
         this.readHighWater.set(conversationId, Math.max(previous, upToSeq));
         const currentTimer = this.readTimers.get(conversationId);
-        if (currentTimer !== undefined) window.clearTimeout(currentTimer);
+        window.clearTimeout(currentTimer);
         this.readTimers.set(
             conversationId,
             window.setTimeout(() => void this.flushRead(conversationId), delay),
@@ -6879,32 +6762,31 @@ export class MatronJournalClient {
         if (this.state.messageSearch) this.patch({ messageSearch: undefined });
         this.closeGoToNumber();
         for (const timer of this.readTimers.values()) window.clearTimeout(timer);
-        if (this.ackTimer !== undefined) window.clearTimeout(this.ackTimer);
-        if (this.trackerInboxRefetchTimer !== undefined) window.clearTimeout(this.trackerInboxRefetchTimer);
+        window.clearTimeout(this.ackTimer);
+        window.clearTimeout(this.trackerInboxRefetchTimer);
         this.trackerInboxRefetchTimer = undefined;
-        if (this.chatTasksRefetchTimer !== undefined) window.clearTimeout(this.chatTasksRefetchTimer);
+        window.clearTimeout(this.chatTasksRefetchTimer);
         this.chatTasksRefetchTimer = undefined;
         this.chatTasksStaged.clear();
         this.inboxWalking = false;
         this.inboxPendingWrites.clear();
-        if (this.trackerMissionsRefetchTimer !== undefined) window.clearTimeout(this.trackerMissionsRefetchTimer);
+        window.clearTimeout(this.trackerMissionsRefetchTimer);
         this.trackerMissionsRefetchTimer = undefined;
         this.trackerMissionRefetchPending = false;
-        if (this.conversationMissionsRefetchTimer !== undefined)
-            window.clearTimeout(this.conversationMissionsRefetchTimer);
+        window.clearTimeout(this.conversationMissionsRefetchTimer);
         this.conversationMissionsRefetchTimer = undefined;
         this.conversationMissionsCache.clear();
         this.conversationMissionsCacheGen.clear();
-        if (this.trackerItemWorkingRefetchTimer !== undefined) window.clearTimeout(this.trackerItemWorkingRefetchTimer);
+        window.clearTimeout(this.trackerItemWorkingRefetchTimer);
         this.trackerItemWorkingRefetchTimer = undefined;
-        if (this.briefingExpiryTimer !== undefined) window.clearTimeout(this.briefingExpiryTimer);
+        window.clearTimeout(this.briefingExpiryTimer);
         this.briefingExpiryTimer = undefined;
         this.briefingGen += 1;
-        if (this.coordinatorRefetchTimer !== undefined) window.clearTimeout(this.coordinatorRefetchTimer);
+        window.clearTimeout(this.coordinatorRefetchTimer);
         this.coordinatorRefetchTimer = undefined;
         this.coordinatorEpoch += 1;
         this.coordinatorStale = false;
-        if (this.routinesRefetchTimer !== undefined) window.clearTimeout(this.routinesRefetchTimer);
+        window.clearTimeout(this.routinesRefetchTimer);
         this.routinesRefetchTimer = undefined;
         this.routinesGen += 1;
         this.readTimers.clear();
