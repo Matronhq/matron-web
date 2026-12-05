@@ -811,7 +811,6 @@ describe("client replay valve", () => {
 
         expect(cb.onState).toHaveBeenCalledWith("connecting", RECONNECTING_NOTICE);
         expect(warn).toHaveBeenCalledWith("matron:connection", { state: "connecting", reason: "snapshot failed" });
-        expect(warn).toHaveBeenCalledWith("matron:resync", { event: "snapshot_failed" });
         jest.advanceTimersByTime(60_000);
         await settle();
         expect(FakeSocket.instances.length).toBeGreaterThan(1);

@@ -507,10 +507,6 @@ export class JournalApi {
         private token?: string,
     ) {}
 
-    public setToken(token?: string): void {
-        this.token = token;
-    }
-
     public login(username: string, password: string, deviceName: string): Promise<LoginResponse> {
         return this.json<LoginResponse>("/login", {
             method: "POST",

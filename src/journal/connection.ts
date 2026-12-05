@@ -61,7 +61,7 @@ export const MAX_CLIENT_REPLAY = 500;
 // What the connection banner says. Close reasons and errors ("welcome timeout", "malformed snapshot
 // seq") are for diagnosis, not for the person reading the banner: they go to the console instead.
 export const RECONNECTING_NOTICE = "Connection lost. Reconnecting…";
-export const OFFLINE_NOTICE = "No network connection. Reconnecting when you're back online…";
+export const OFFLINE_NOTICE = "Offline. Reconnecting when you're back online…";
 
 export class JournalConnection {
     private socket?: WebSocket;
@@ -82,8 +82,8 @@ export class JournalConnection {
     // The journal run still accepting frames (queued, not yet started). Closed by any non-journal
     // frame, by the run starting, or by reaching MAX_JOURNAL_BATCH, so order is always preserved.
     private openJournalBatch?: { socket: WebSocket; frames: JournalEvent[] };
-    // Cursor each socket said hello with, for the hello_ok gap check (old-journal fallback).
-    private helloCursor = new WeakMap<WebSocket, number>();
+    // Cursor the current socket said hello with, for the hello_ok gap check (old-journal fallback).
+    private helloCursor?: number;
     // Sockets dropped for a re-snapshot (either valve, or a client resync). Frames they already
     // delivered are stale — the snapshot supersedes them, and a failed snapshot reconnects from the
     // last clean cursor so nothing is lost — so they are dropped instead of applied. That covers
@@ -128,11 +128,9 @@ export class JournalConnection {
 
     public stop(): void {
         this.stopped = true;
-        this.welcomed = false;
-        this.clearWelcomeTimer();
         this.replacingSnapshot = false;
         this.resyncStreak = 0;
-        if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+        window.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         window.removeEventListener("online", this.onOnline);
         window.removeEventListener("offline", this.onOffline);
@@ -140,12 +138,10 @@ export class JournalConnection {
         this.clearHiddenTimer();
         this.suspended = false;
         // Its remaining frames must not apply on a connection started later.
-        if (this.socket) this.abandonedSockets.add(this.socket);
-        this.socket?.close(1000, "client stopped");
-        this.socket = undefined;
+        this.detach()?.close(1000, "client stopped");
         for (const [requestId, pending] of this.pendingRpc) {
             window.clearTimeout(pending.timeoutTimer);
-            if (pending.backoffTimer !== undefined) window.clearTimeout(pending.backoffTimer);
+            window.clearTimeout(pending.backoffTimer);
             this.pendingRpc.delete(requestId);
             pending.resolve({ ok: false, origin: "teardown", code: "teardown" });
         }
@@ -178,13 +174,9 @@ export class JournalConnection {
             // this never leaves two live sockets or a double-scheduled retry.
             // Like stop and suspendForHidden, abandon it: a hello_ok and replay already on their way
             // must not apply alongside the new socket's replay (listeners would fire twice).
-            const stale = this.socket;
-            this.socket = undefined;
-            this.abandonedSockets.add(stale);
-            this.clearWelcomeTimer();
-            stale.close(1000, "manual reconnect");
+            this.detach()?.close(1000, "manual reconnect");
         }
-        if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+        window.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         this.retryAttempt = 0;
         this.open();
@@ -213,7 +205,7 @@ export class JournalConnection {
             const timeoutTimer = window.setTimeout(() => {
                 const pending = this.pendingRpc.get(requestId);
                 if (!pending) return;
-                if (pending.backoffTimer !== undefined) window.clearTimeout(pending.backoffTimer);
+                window.clearTimeout(pending.backoffTimer);
                 this.pendingRpc.delete(requestId);
                 resolve({ ok: false, origin: "timeout", code: "timeout" });
             }, timeoutMs);
@@ -259,7 +251,7 @@ export class JournalConnection {
     }
 
     private clearHiddenTimer(): void {
-        if (this.hiddenTimer !== undefined) window.clearTimeout(this.hiddenTimer);
+        window.clearTimeout(this.hiddenTimer);
         this.hiddenTimer = undefined;
     }
 
@@ -267,14 +259,11 @@ export class JournalConnection {
     private suspendForHidden(): void {
         if (this.stopped || this.suspended) return;
         this.suspended = true;
-        if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+        window.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
-        const socket = this.socket;
-        this.socket = undefined;
-        this.welcomed = false;
         // Frames this socket already delivered but the queue has not applied must not run now:
         // the cursor replays them on the next connection.
-        if (socket) this.abandonedSockets.add(socket);
+        const socket = this.detach();
         for (const [requestId, pending] of this.pendingRpc) {
             this.resolveRpc(requestId, pending, { ok: false, origin: "relay", code: "not_connected" });
         }
@@ -295,9 +284,9 @@ export class JournalConnection {
         const socket = new WebSocket(websocketUrl(this.serverUrl));
         this.socket = socket;
         this.welcomed = false;
-        this.clearWelcomeTimer();
+        this.helloCursor = undefined;
+        window.clearTimeout(this.welcomeTimer);
         this.welcomeTimer = window.setTimeout(() => {
-            this.welcomeTimer = undefined;
             if (this.socket === socket && !this.welcomed) socket.close(4000, "welcome timeout");
         }, WELCOME_TIMEOUT_MS);
 
@@ -307,7 +296,7 @@ export class JournalConnection {
                 .then((cursor) => {
                     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return;
                     const valve = this.resyncStreak < 2;
-                    if (valve && typeof cursor === "number") this.helloCursor.set(socket, cursor);
+                    if (valve && typeof cursor === "number") this.helloCursor = cursor;
                     const archiveSince = this.callbacks.archiveSince?.();
                     socket.send(
                         JSON.stringify({
@@ -322,7 +311,7 @@ export class JournalConnection {
                 .catch((error) => {
                     // A replaced socket's failed cursor read must not mark the live one offline.
                     if (socket !== this.socket) return;
-                    this.reportState("offline", error instanceof Error ? error.message : "Could not read sync cursor");
+                    this.reportState("offline", error instanceof Error ? error.message : "Sync failed");
                     socket.close();
                 });
         };
@@ -346,7 +335,7 @@ export class JournalConnection {
             if (this.socket !== socket) return;
             this.socket = undefined;
             this.welcomed = false;
-            this.clearWelcomeTimer();
+            window.clearTimeout(this.welcomeTimer);
             if (this.stopped || this.suspended || this.replacingSnapshot) return;
             const reason = event.code === 1000 ? undefined : event.reason || "Connection interrupted";
             this.reportState(navigator.onLine ? "connecting" : "offline", reason);
@@ -359,37 +348,24 @@ export class JournalConnection {
         if (this.abandonedSockets.has(socket) && !this.isFastPathFrame(frame)) return;
         if (frame.kind === "rpc") {
             const response: unknown = frame.response;
-            if (typeof response !== "object" || response === null) {
-                this.logRpcDiag("malformed_rpc");
-                return;
-            }
-            const candidate = response as Record<string, unknown>;
+            const candidate = (typeof response === "object" && response !== null ? response : {}) as Record<
+                string,
+                unknown
+            >;
             const requestId = typeof candidate.request_id === "string" ? candidate.request_id : undefined;
+            const error = candidate.error as Record<string, unknown> | null | undefined;
             if (
                 requestId === undefined ||
                 typeof candidate.ok !== "boolean" ||
                 typeof candidate.agent_device_id !== "number" ||
-                !Number.isFinite(candidate.agent_device_id)
+                !Number.isFinite(candidate.agent_device_id) ||
+                (!candidate.ok && (typeof error !== "object" || typeof error?.code !== "string" || !error.code))
             ) {
                 this.logRpcDiag("malformed_rpc", requestId);
                 return;
             }
-
-            let errorCode: string | undefined;
-            let errorDetail: string | undefined;
-            if (!candidate.ok) {
-                if (typeof candidate.error !== "object" || candidate.error === null) {
-                    this.logRpcDiag("malformed_rpc", requestId);
-                    return;
-                }
-                const error = candidate.error as Record<string, unknown>;
-                if (typeof error.code !== "string" || error.code.length === 0) {
-                    this.logRpcDiag("malformed_rpc", requestId);
-                    return;
-                }
-                errorCode = error.code;
-                errorDetail = typeof error.detail === "string" ? error.detail : undefined;
-            }
+            const errorCode = error?.code as string;
+            const errorDetail = typeof error?.detail === "string" ? error.detail : undefined;
 
             const pending = this.pendingRpc.get(requestId);
             if (!pending) return;
@@ -403,7 +379,7 @@ export class JournalConnection {
                 this.resolveRpc(requestId, pending, {
                     ok: false,
                     origin: "agent",
-                    code: errorCode!,
+                    code: errorCode,
                     detail: errorDetail,
                 });
             }
@@ -450,21 +426,15 @@ export class JournalConnection {
             return;
         }
 
-        // RPC replies (and pending-RPC error replies) are correlated by request id and stay valid;
-        // anything else an abandoned socket delivered belongs to the sync state the snapshot is
-        // replacing.
-        if (this.abandonedSockets.has(socket) && !this.isFastPathFrame(frame)) return;
-
         if (frame.kind === "control") {
             if (frame.op === "hello_ok") {
                 // A welcome drained from the queue after its socket was replaced belongs to a dead
                 // socket: it must not mark the replacement online or clear its welcome deadline.
                 if (socket !== this.socket) return;
-                const helloCursor = this.helloCursor.get(socket);
                 if (
-                    helloCursor !== undefined &&
+                    this.helloCursor !== undefined &&
                     typeof frame.seq === "number" &&
-                    frame.seq - helloCursor > MAX_CLIENT_REPLAY
+                    frame.seq - this.helloCursor > MAX_CLIENT_REPLAY
                 ) {
                     // A journal that ignored hello.max_replay is about to replay a gap too large to be
                     // worth it. Abandon this socket (its queued replay frames are dropped) and take the
@@ -473,7 +443,7 @@ export class JournalConnection {
                     return;
                 }
                 this.welcomed = true;
-                this.clearWelcomeTimer();
+                window.clearTimeout(this.welcomeTimer);
                 this.retryAttempt = 0;
                 this.resyncStreak = 0;
                 this.callbacks.onState("online");
@@ -508,17 +478,12 @@ export class JournalConnection {
         // Detach now rather than waiting for the close event: the reconnect
         // below must not find this socket still current, and onclose's identity guard then makes
         // the late event a no-op.
-        if (this.socket === socket) {
-            this.socket = undefined;
-            this.welcomed = false;
-            this.clearWelcomeTimer();
-        }
+        if (this.socket === socket) this.detach();
         let failed = false;
         try {
             await this.callbacks.onSnapshotRequired();
         } catch (error) {
             failed = true;
-            console.warn("matron:resync", { event: "snapshot_failed" });
             this.reportState("connecting", error instanceof Error ? error.message : "Sync failed");
         } finally {
             this.replacingSnapshot = false;
@@ -530,18 +495,13 @@ export class JournalConnection {
         this.scheduleReconnect(failed ? undefined : 0);
     }
 
-    private async handleJournalBatch(frames: JournalEvent[], socket: WebSocket): Promise<void> {
-        if (this.abandonedSockets.has(socket)) return;
-        await this.callbacks.onJournalBatch!(frames);
-    }
-
     private resolveRpc(
         requestId: string,
         pending: typeof this.pendingRpc extends Map<string, infer T> ? T : never,
         reply: RpcReply,
     ): void {
         window.clearTimeout(pending.timeoutTimer);
-        if (pending.backoffTimer !== undefined) window.clearTimeout(pending.backoffTimer);
+        window.clearTimeout(pending.backoffTimer);
         this.pendingRpc.delete(requestId);
         pending.resolve(reply);
     }
@@ -590,7 +550,7 @@ export class JournalConnection {
 
         if (frame.kind === "control" && frame.op === "hello_ok" && socket === this.socket) {
             this.helloSocket = socket;
-            this.clearWelcomeTimer();
+            window.clearTimeout(this.welcomeTimer);
         }
 
         if (frame.kind === "journal" && this.callbacks.onJournalBatch) {
@@ -604,7 +564,7 @@ export class JournalConnection {
             this.processing = this.processing
                 .then(() => {
                     if (this.openJournalBatch === batch) this.openJournalBatch = undefined;
-                    return this.handleJournalBatch(batch.frames, socket);
+                    if (!this.abandonedSockets.has(socket)) return this.callbacks.onJournalBatch!(batch.frames);
                 })
                 .catch((error) => this.handleProcessingError(error, socket));
             return;
@@ -634,9 +594,14 @@ export class JournalConnection {
         this.callbacks.onState(state, navigator.onLine ? RECONNECTING_NOTICE : OFFLINE_NOTICE);
     }
 
-    private clearWelcomeTimer(): void {
+    // Forget the current socket, marking it abandoned. The caller closes it.
+    private detach(): WebSocket | undefined {
+        const socket = this.socket;
+        this.socket = undefined;
+        this.welcomed = false;
         window.clearTimeout(this.welcomeTimer);
-        this.welcomeTimer = undefined;
+        if (socket) this.abandonedSockets.add(socket);
+        return socket;
     }
 
     private scheduleReconnect(delayOverride?: number): void {
