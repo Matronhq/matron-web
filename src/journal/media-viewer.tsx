@@ -20,7 +20,7 @@ Please see LICENSE files in the repository root for full details.
 //
 // All rendering reuses the cached `blob:` object URL from `client.mediaUrl` — no re-fetch, no
 // same-origin navigation to /media/:id, and downloads go through `<a href={blob:} download>`.
-import React, { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
+import React, { type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { isMediaExpiredError } from "./api";
 import { deferred } from "./lazy";
@@ -312,7 +312,8 @@ export function MediaViewerFrame({ failed, onClose }: { failed: boolean; onClose
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
     const closeRef = useRef<HTMLButtonElement>(null);
-    useEffect(() => {
+    // A layout effect: listening from the commit that shows the scrim, not a passive flush later.
+    useLayoutEffect(() => {
         const onKey = (event: KeyboardEvent): void => {
             if (event.key === "Escape") {
                 event.preventDefault();
