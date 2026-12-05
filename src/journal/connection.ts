@@ -288,7 +288,9 @@ export class JournalConnection {
     };
 
     private open(): void {
-        if (this.stopped || this.socket || !navigator.onLine) return;
+        // A snapshot reload in flight reopens the socket itself once the new cursor is stored; a
+        // socket opened now would send the old cursor and trip the replay valve again.
+        if (this.stopped || this.socket || this.replacingSnapshot || !navigator.onLine) return;
         this.callbacks.onState("connecting");
         const socket = new WebSocket(websocketUrl(this.serverUrl));
         this.socket = socket;
@@ -318,6 +320,8 @@ export class JournalConnection {
                     );
                 })
                 .catch((error) => {
+                    // A replaced socket's failed cursor read must not mark the live one offline.
+                    if (socket !== this.socket) return;
                     this.reportState("offline", error instanceof Error ? error.message : "Could not read sync cursor");
                     socket.close();
                 });
@@ -640,7 +644,8 @@ export class JournalConnection {
     }
 
     private scheduleReconnect(delayOverride?: number): void {
-        if (this.stopped || this.suspended || this.retryTimer !== undefined || !navigator.onLine) return;
+        if (this.stopped || this.suspended || this.replacingSnapshot) return;
+        if (this.retryTimer !== undefined || !navigator.onLine) return;
         const baseDelay = delayOverride ?? RETRY_DELAYS_MS[Math.min(this.retryAttempt++, RETRY_DELAYS_MS.length - 1)];
         const delay = delayOverride === undefined ? Math.round(baseDelay * (0.8 + Math.random() * 0.4)) : baseDelay;
         this.retryTimer = window.setTimeout(() => {
