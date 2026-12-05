@@ -191,8 +191,8 @@ describe("ItemDetail inline images", () => {
         expect(thumb.classList).toContain("mj_TrackerImageName_stacked");
         expect(thumb.querySelector(".mj_TrackerImageName_head")?.textContent).toBe("divider_4867x");
         expect(thumb.querySelector(".mj_TrackerImageName_tail")?.textContent).toBe("3071.png");
-        expect(thumb.querySelector(".mj_TrackerImageName_size")?.textContent).toBe("38.9 MB");
-        expect(thumb.getAttribute("title")).toBe("divider_4867x3071.png · 38.9 MB");
+        expect(thumb.querySelector(".mj_TrackerImageName_size")?.textContent).toBe("40.8 MB");
+        expect(thumb.getAttribute("title")).toBe("divider_4867x3071.png · 40.8 MB");
     });
 
     it("captions an unnamed image with its size alone", async () => {
@@ -205,7 +205,7 @@ describe("ItemDetail inline images", () => {
                 onBack={jest.fn()}
             />,
         );
-        expect(view.querySelector(".mj_TrackerImageName")?.textContent).toBe("4 KB");
+        expect(view.querySelector(".mj_TrackerImageName")?.textContent).toBe("4.1 KB");
     });
 
     it("leaves out a missing size rather than showing 0 B", async () => {

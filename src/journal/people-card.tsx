@@ -372,11 +372,12 @@ export function handoverCountsText(details: HandoverDetails): string {
     return parts.length ? parts.join(" · ") : "Nothing but the brief";
 }
 
-function formatSize(bytes: number | null): string {
+export function formatSize(bytes: number | null): string {
     if (bytes === null) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1000) return `${bytes} B`;
+    // Roll over once the KB figure rounds to 1000, so 999,600 reads "1.0 MB", not "1000 KB".
+    if (Math.round(bytes / 1000) < 1000) return `${Math.round(bytes / 1000)} KB`;
+    return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
 }
 
 export const HANDOVER_REPLY_HINT =
