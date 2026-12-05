@@ -55,6 +55,11 @@ function hasValidSessionOutcome(value: unknown): value is Conversation["session_
 
 function validateSnapshotRows(snapshot: SnapshotResponse): void {
     if (!snapshot || !Array.isArray(snapshot.conversations)) throw new Error("malformed snapshot");
+    // replaceWithSnapshot writes snapshot.seq as the durable cursor, and the resync that follows a
+    // malformed or oversized replay relies on that cursor being clean. Reject a snapshot whose seq is
+    // not a usable cursor (NaN, non-integer, negative) before the destructive replace, rather than
+    // store it and send it back to the server on reconnect.
+    if (!Number.isSafeInteger(snapshot.seq) || snapshot.seq < 0) throw new Error("malformed snapshot seq");
     for (const summary of snapshot.conversations) {
         if (!summary || typeof summary.id !== "string") throw new Error("malformed snapshot element");
         if (
