@@ -192,9 +192,7 @@ export function parseApprovalKeyLock(raw: unknown): boolean | undefined {
     if (!raw || typeof raw !== "object") return undefined;
     const keys = (raw as { keys?: unknown }).keys;
     if (!Array.isArray(keys)) return undefined;
-    return keys.some(
-        (key) => typeof key === "object" && key !== null && (key as { revoked_at?: unknown }).revoked_at == null,
-    );
+    return keys.some((key) => !!key && typeof key === "object" && (key as { revoked_at?: unknown }).revoked_at == null);
 }
 
 /** What Settings says where the account's approval key locks a Coordinator change. */

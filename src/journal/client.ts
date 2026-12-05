@@ -3346,37 +3346,35 @@ export class MatronJournalClient {
                 const lock = parseApprovalKeyLock(await api.approvalKeys());
                 if (stale()) return;
                 if (lock !== undefined) {
-                    this.patch({ approvalKeyLock: lock, approvalKeysError: undefined });
+                    this.patch({ approvalKeyLock: lock });
                     return;
                 }
             } catch (error) {
                 if (stale()) return;
                 if (error instanceof JournalApiError && error.status === 404) {
-                    this.patch({ approvalKeyLock: false, approvalKeysError: undefined });
+                    this.patch({ approvalKeyLock: false });
                     return;
                 }
             }
         }
-        if (this.state.approvalKeyLock === undefined) {
-            this.patch({ approvalKeysError: "Couldn't check approval keys." });
-        }
+        this.patch({ approvalKeysError: "Couldn't check approval keys." });
     }
 
     /**
      * A Coordinator write the journal refused for want of a signed approval. `approval_required`
      * means the account has a live key: the rows lock, and their note replaces the error. An
      * `approval_invalid` only says the statement failed, so the key state is read again.
-     * True when the refusal locked the rows.
+     * Returns what to tell the user: undefined when the refusal locked the rows (their note says it).
      */
-    private lockOnApprovalRefusal(error: unknown): boolean {
+    private refusalMessage(error: unknown): string | undefined {
         const code = error instanceof JournalApiError ? error.code : undefined;
         if (code === "approval_required") {
             this.approvalKeysSeq += 1; // newer than any read still in flight
-            this.patch({ approvalKeyLock: true, approvalKeysError: undefined });
-            return true;
+            this.patch({ approvalKeyLock: true });
+            return undefined;
         }
         if (code === "approval_invalid") void this.loadApprovalKeys();
-        return false;
+        return errorMessage(error);
     }
 
     /**
@@ -3401,12 +3399,12 @@ export class MatronJournalClient {
             } catch (error) {
                 if (this.api !== api) return;
                 // An approval refusal locks the rows, whose note says where to make the change.
-                const locked = this.lockOnApprovalRefusal(error);
+                const message = this.refusalMessage(error);
                 if (this.coordinatorConsentEpoch !== epoch) return;
                 this.patch({
                     coordinatorConsent: {
                         enabled: this.coordinatorConsentConfirmed,
-                        error: locked ? undefined : errorMessage(error),
+                        error: message,
                     },
                 });
             } finally {
@@ -3443,12 +3441,12 @@ export class MatronJournalClient {
                 }
             } catch (error) {
                 if (this.api !== api) return;
-                const locked = this.lockOnApprovalRefusal(error);
+                const message = this.refusalMessage(error);
                 if (this.coordinatorTransferEpoch !== epoch) return;
                 this.patch({
                     coordinatorTransferConsent: {
                         enabled: this.coordinatorTransferConfirmed,
-                        error: locked ? undefined : errorMessage(error),
+                        error: message,
                     },
                 });
             } finally {
@@ -3534,8 +3532,8 @@ export class MatronJournalClient {
             if (error instanceof JournalApiError && error.status === 404) {
                 return "That conversation can't be the Coordinator: it no longer exists, or it isn't yours.";
             }
-            if (this.api === api && this.lockOnApprovalRefusal(error)) return COORDINATOR_LOCKED;
-            return `Couldn't change the Coordinator: ${errorMessage(error)}`;
+            const message = this.api === api ? this.refusalMessage(error) : errorMessage(error);
+            return message === undefined ? COORDINATOR_LOCKED : `Couldn't change the Coordinator: ${message}`;
         }
     }
 

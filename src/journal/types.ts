@@ -881,7 +881,8 @@ export interface ClientState {
      *  consent switches then change only with a signed approval, which this app cannot make.
      *  Undefined = not known yet (or the read failed). */
     approvalKeyLock?: boolean;
-    /** Set when the approval-key state could not be read and is still unknown. */
+    /** Set when a read of the approval-key state failed. Only meaningful while `approvalKeyLock` is
+     *  undefined; once the state is known it is not shown, and a later answer does not clear it. */
     approvalKeysError?: string;
     /** The user's Coordinator conversation (GET/PUT /coordinator `convo_id`, `hello_ok`
      *  `coordinator_convo_id`). Undefined = not known yet; null = none set. */
