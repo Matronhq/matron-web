@@ -470,9 +470,9 @@ export function formatDayDivider(timestamp: number, now: number = Date.now()): s
 
 function formatBytes(value: unknown): string | undefined {
     if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-    if (value < 1024) return `${value} B`;
-    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KiB`;
-    return `${(value / 1024 / 1024).toFixed(1)} MiB`;
+    if (value < 1000) return `${value} B`;
+    if (value < 1000 * 1000) return `${Math.round(value / 1000)} KB`;
+    return `${(value / 1000 / 1000).toFixed(1)} MB`;
 }
 
 function LoginScreen({
