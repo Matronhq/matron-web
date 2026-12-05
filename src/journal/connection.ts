@@ -453,7 +453,7 @@ export class JournalConnection {
         // RPC replies (and pending-RPC error replies) are correlated by request id and stay valid;
         // anything else an abandoned socket delivered belongs to the sync state the snapshot is
         // replacing.
-        if (this.abandonedSockets.has(socket) && !this.isRpcReply(frame)) return;
+        if (this.abandonedSockets.has(socket) && !this.isFastPathFrame(frame)) return;
 
         if (frame.kind === "control") {
             if (frame.op === "hello_ok") {
@@ -546,10 +546,6 @@ export class JournalConnection {
         pending.resolve(reply);
     }
 
-    private isRpcReply(frame: unknown): boolean {
-        return this.isFastPathFrame(frame);
-    }
-
     private isFastPathFrame(frame: unknown): frame is ServerFrame {
         if (typeof frame !== "object" || frame === null || !("kind" in frame)) return false;
         const candidate = frame as Record<string, unknown>;
@@ -639,7 +635,7 @@ export class JournalConnection {
     }
 
     private clearWelcomeTimer(): void {
-        if (this.welcomeTimer !== undefined) window.clearTimeout(this.welcomeTimer);
+        window.clearTimeout(this.welcomeTimer);
         this.welcomeTimer = undefined;
     }
 

@@ -1719,6 +1719,8 @@ export class MatronJournalClient {
         const database = this.database;
         const api = this.api;
         const gen = this.sessionGen;
+        const history = this.history.get(conversationId) ?? { initialized: false, hasMore: true };
+        if (history.initialized && !history.hasMore) return;
         const loadGen = (this.historyLoadGen.get(conversationId) ?? 0) + 1;
         this.historyLoadGen.set(conversationId, loadGen);
         // A resync can reset loadingHistory while a load is pending and start a newer one; the older
@@ -1728,8 +1730,6 @@ export class MatronJournalClient {
             this.database === database &&
             this.api === api &&
             this.historyLoadGen.get(conversationId) === loadGen;
-        const history = this.history.get(conversationId) ?? { initialized: false, hasMore: true };
-        if (history.initialized && !history.hasMore) return;
 
         this.patch({ loadingHistory: true });
         try {
