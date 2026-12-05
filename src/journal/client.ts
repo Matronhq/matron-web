@@ -641,6 +641,8 @@ export class MatronJournalClient {
     // `seen` / `item_seen` over the socket. Separate from read_marker and the unread badge.
     public readonly seen = new SeenTracker({ send: (op) => this.connection?.send(op) ?? false });
     private readonly history = new Map<string, ConversationHistoryState>();
+    /** Latest history-load generation per conversation: only the newest load may touch loading/pagination state. */
+    private readonly historyLoadGen = new Map<string, number>();
     // The latest-history-page fetch a spawn consent item made per conversation, keyed
     // `${sessionGen}:${convoId}`: in flight (later reads wait on it) or done (a card that is not in
     // that page is not asked for again). A failed fetch is forgotten so the next read retries.
@@ -1713,7 +1715,15 @@ export class MatronJournalClient {
         const database = this.database;
         const api = this.api;
         const gen = this.sessionGen;
-        const ownsLoad = (): boolean => this.sessionGen === gen && this.database === database && this.api === api;
+        const loadGen = (this.historyLoadGen.get(conversationId) ?? 0) + 1;
+        this.historyLoadGen.set(conversationId, loadGen);
+        // A resync can reset loadingHistory while a load is pending and start a newer one; the older
+        // load then stops owning the loading flag and pagination state.
+        const ownsLoad = (): boolean =>
+            this.sessionGen === gen &&
+            this.database === database &&
+            this.api === api &&
+            this.historyLoadGen.get(conversationId) === loadGen;
         const history = this.history.get(conversationId) ?? { initialized: false, hasMore: true };
         if (history.initialized && !history.hasMore) return;
 

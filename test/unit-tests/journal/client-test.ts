@@ -563,6 +563,59 @@ describe("MatronJournalClient state handling", () => {
         expect(settled).toBe(true);
     });
 
+    it("lets only the newest overlapping history load touch loading and pagination state", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+        } as never;
+
+        const first = client.loadOlderHistory();
+        // A resync resets the loading flag while the first load is still pending, then starts another.
+        (client as unknown as { patch(u: object): void }).patch({ loadingHistory: false });
+        const second = client.loadOlderHistory();
+        expect(pages).toHaveLength(2);
+
+        // The second load lands first and finds no more history.
+        pages[1]({ events: [] });
+        await second;
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+        const afterSecond = { ...state.history.get(state.state.selectedConversationId!) };
+
+        // The first load settles last with a full page: it must not rewrite pagination.
+        pages[0]({ events: Array.from({ length: 80 }, (_, i) => ({ seq: i + 1 })) });
+        await first;
+        expect(state.history.get(state.state.selectedConversationId!)).toEqual(afterSecond);
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+    });
+
+    it("does not let an older history load clear the loading flag of a newer one", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+        } as never;
+
+        const first = client.loadOlderHistory();
+        (client as unknown as { patch(u: object): void }).patch({ loadingHistory: false });
+        const second = client.loadOlderHistory();
+        expect(client.getSnapshot().loadingHistory).toBe(true);
+
+        pages[0]({ events: [] });
+        await first;
+        expect(client.getSnapshot().loadingHistory).toBe(true);
+
+        pages[1]({ events: [] });
+        await second;
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+    });
+
     it("rejects a resync snapshot request that never settles, so the retry ladder takes over", async () => {
         jest.useFakeTimers();
         try {
