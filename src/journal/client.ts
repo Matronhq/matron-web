@@ -316,6 +316,9 @@ export const RPC_CREATE_WATCHDOG_MS = 30_000;
 export const RPC_CREATE_STALLED_NOTICE =
     "New session is still starting — it will appear once it syncs. Refresh if it doesn't.";
 const BACKFILL_SNAPSHOT_TIMEOUT_MS = 10_000;
+// Deadline for the snapshot a sync resync waits on: a held request must reject into the connection's
+// retry ladder rather than leave sync offline until the transport gives up.
+const RESYNC_SNAPSHOT_TIMEOUT_MS = 30_000;
 // How long after start-up the one-off room-membership backfill reads its snapshot, so it never
 // competes with the first paint and the first history read.
 const MEMBERSHIP_BACKFILL_DELAY_MS = 5_000;
@@ -6013,7 +6016,22 @@ export class MatronJournalClient {
             textStreams: {},
             toolStreams: {},
         });
-        const snapshot = await api.snapshot();
+        const controller = new AbortController();
+        let timeoutTimer: number | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timeoutTimer = window.setTimeout(() => {
+                reject(new Error("snapshot timeout"));
+                controller.abort();
+            }, RESYNC_SNAPSHOT_TIMEOUT_MS);
+        });
+        const call = api.snapshot(controller.signal);
+        void call.catch(() => undefined);
+        let snapshot: SnapshotResponse;
+        try {
+            snapshot = await Promise.race([call, timeout]);
+        } finally {
+            window.clearTimeout(timeoutTimer);
+        }
         if (!owns()) return;
         await db.replaceWithSnapshot(snapshot);
         if (!owns()) return;
