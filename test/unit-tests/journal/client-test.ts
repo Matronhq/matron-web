@@ -542,6 +542,27 @@ describe("MatronJournalClient state handling", () => {
         });
     });
 
+    it("does not hold the reconnect gate while the post-snapshot history load is stalled", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const database = fakeDatabase();
+        state.state = signedInState(client);
+        state.database = database;
+        state.api = {
+            messages: jest.fn(() => new Promise(() => undefined)),
+            snapshot: jest.fn().mockResolvedValue({ seq: 30, conversations: CONVERSATIONS }),
+        };
+
+        let settled = false;
+        void state.replaceSnapshot().then(() => {
+            settled = true;
+        });
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+
+        expect(state.api.messages).toHaveBeenCalled();
+        expect(settled).toBe(true);
+    });
+
     it("rejects a resync snapshot request that never settles, so the retry ladder takes over", async () => {
         jest.useFakeTimers();
         try {

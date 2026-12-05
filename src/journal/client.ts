@@ -6159,8 +6159,11 @@ export class MatronJournalClient {
         // Mirror the journal-event path and abort any in-flight upload to a now-child convo so it can't
         // egress to a read-only transcript. Guarded to skip work when idle.
         if (this.uploadConvos.size > 0) this.abortUploadsForChildConvos();
-        if (selectedConversation) await this.selectConversation(selectedConversation.id, { clearUnread: false });
-        else if (this.state.session) storeSelectedConversation(this.state.session, undefined);
+        // Not awaited: the history load has no deadline of its own, and the caller holds the reconnect
+        // gate until this returns. A stalled history request must not keep sync offline.
+        if (selectedConversation) {
+            void this.selectConversation(selectedConversation.id, { clearUnread: false }).catch(() => undefined);
+        } else if (this.state.session) storeSelectedConversation(this.state.session, undefined);
     }
 
     /** The tab was shown, hidden, focused or blurred. Only showing and hiding change what is viewed. */
