@@ -44,9 +44,24 @@ interface JournalConnectionCallbacks {
 // Becoming visible again reconnects from the stored cursor.
 export const HIDDEN_CLOSE_MS = 60_000;
 const RETRY_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+// A socket that upgrades but never receives hello_ok would otherwise sit in "connecting" forever
+// (no close → no retry). Past this deadline it is closed, and the normal onclose retry takes over.
+export const WELCOME_TIMEOUT_MS = 20_000;
 // Upper bound on one coalesced journal run: keeps a single IndexedDB transaction and the render
-// after it bounded, and lets the UI paint between runs during a long replay.
+// that follows it bounded, and lets the UI paint between runs during a long replay.
 export const MAX_JOURNAL_BATCH = 500;
+// Client-side replay valve. Replaying a large gap frame by frame is far slower than re-snapshotting
+// (the server's own valve, MATRON_MAX_REPLAY, defaults to 50000). Measured on a 3,029-conversation
+// journal: a 1,000-frame replay moves ~2.2 MB and took ~5.5 s even batched; a re-snapshot is one
+// ~250 KB gzipped GET and took ~3 s whatever the gap. The limit is sent in `hello` as
+// `max_replay` (a journal that knows the field answers snapshot_required before replaying anything);
+// a journal that ignores it is caught on hello_ok, whose `seq` is the head, and resynced the same way.
+export const MAX_CLIENT_REPLAY = 500;
+
+// What the connection banner says. Close reasons and errors ("welcome timeout", "malformed snapshot
+// seq") are for diagnosis, not for the person reading the banner: they go to the console instead.
+export const RECONNECTING_NOTICE = "Connection lost. Reconnecting…";
+export const OFFLINE_NOTICE = "No network connection. Reconnecting when you're back online…";
 
 export class JournalConnection {
     private socket?: WebSocket;
@@ -57,15 +72,29 @@ export class JournalConnection {
     private retryAttempt = 0;
     private stopped = true;
     private welcomed = false;
+    private welcomeTimer?: number;
+    // The socket whose hello_ok has ARRIVED (recorded on receipt, before the processing queue):
+    // a welcome stuck behind earlier queued work (e.g. a slow onReady) must neither trip the
+    // welcome timeout nor make a manual reconnect replace an in-fact-welcomed socket.
+    private helloSocket?: WebSocket;
     private replacingSnapshot = false;
     private processing = Promise.resolve();
     // The journal run still accepting frames (queued, not yet started). Closed by any non-journal
     // frame, by the run starting, or by reaching MAX_JOURNAL_BATCH, so order is always preserved.
     private openJournalBatch?: { socket: WebSocket; frames: JournalEvent[] };
-    // Sockets whose frames must no longer be applied: dropped for a re-snapshot (the snapshot
-    // supersedes what they already delivered) or after a processing error (so a run queued behind
-    // the failed one cannot move the cursor past the rows that failed).
+    // Cursor each socket said hello with, for the hello_ok gap check (old-journal fallback).
+    private helloCursor = new WeakMap<WebSocket, number>();
+    // Sockets dropped for a re-snapshot (either valve, or a client resync). Frames they already
+    // delivered are stale — the snapshot supersedes them, and a failed snapshot reconnects from the
+    // last clean cursor so nothing is lost — so they are dropped instead of applied. That covers
+    // replay frames queued behind a valve-tripping hello_ok, the server's own snapshot_required
+    // queued behind the same hello_ok (a second snapshot), and rows queued behind a malformed one.
     private abandonedSockets = new WeakSet<WebSocket>();
+    // Successful re-snapshots since the last welcome. A busy account can outrun MAX_CLIENT_REPLAY
+    // during the snapshot itself, so the reconnect after it would trip the valve again and loop.
+    // The second consecutive resync therefore reconnects without the client valve: the gap is then
+    // bounded by one snapshot's duration, and replaying it always converges.
+    private resyncStreak = 0;
     private pendingRpc = new Map<
         string,
         {
@@ -100,7 +129,9 @@ export class JournalConnection {
     public stop(): void {
         this.stopped = true;
         this.welcomed = false;
+        this.clearWelcomeTimer();
         this.replacingSnapshot = false;
+        this.resyncStreak = 0;
         if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         window.removeEventListener("online", this.onOnline);
@@ -129,6 +160,34 @@ export class JournalConnection {
         } catch {
             return false;
         }
+    }
+
+    /**
+     * Operator-triggered reconnect (a "Reconnect" control). Skips any pending backoff and
+     * opens a socket now, resetting the backoff ladder so a later drop starts short again. A no-op
+     * on a stopped connection, during a snapshot resync (which owns its own reconnect), or while a
+     * welcomed socket is live. A socket that has not been welcomed yet is replaced.
+     */
+    public reconnectNow(): void {
+        if (this.stopped || this.replacingSnapshot) return;
+        if (this.socket) {
+            // A welcomed socket (or one whose hello_ok is queued for processing) is healthy.
+            if (this.welcomed || this.helloSocket === this.socket) return;
+            // A socket still waiting for hello_ok may be stalled: detach and close it, then open a
+            // fresh one. Its late close event is dropped by onclose's socket-identity guard, so
+            // this never leaves two live sockets or a double-scheduled retry.
+            // Like stop and suspendForHidden, abandon it: a hello_ok and replay already on their way
+            // must not apply alongside the new socket's replay (listeners would fire twice).
+            const stale = this.socket;
+            this.socket = undefined;
+            this.abandonedSockets.add(stale);
+            this.clearWelcomeTimer();
+            stale.close(1000, "manual reconnect");
+        }
+        if (this.retryTimer !== undefined) window.clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.retryAttempt = 0;
+        this.open();
     }
 
     public async agentRequest(
@@ -224,37 +283,46 @@ export class JournalConnection {
     }
 
     private readonly onOffline = (): void => {
-        this.callbacks.onState("offline", "No network connection");
+        this.reportState("offline", "No network connection");
         this.socket?.close();
     };
 
     private open(): void {
-        if (this.stopped || this.socket || !navigator.onLine) return;
+        // A snapshot reload in flight reopens the socket itself once the new cursor is stored; a
+        // socket opened now would send the old cursor and trip the replay valve again.
+        if (this.stopped || this.socket || this.replacingSnapshot || !navigator.onLine) return;
         this.callbacks.onState("connecting");
         const socket = new WebSocket(websocketUrl(this.serverUrl));
         this.socket = socket;
         this.welcomed = false;
+        this.clearWelcomeTimer();
+        this.welcomeTimer = window.setTimeout(() => {
+            this.welcomeTimer = undefined;
+            if (this.socket === socket && !this.welcomed) socket.close(4000, "welcome timeout");
+        }, WELCOME_TIMEOUT_MS);
 
         socket.onopen = () => {
             void this.callbacks
                 .cursor()
                 .then((cursor) => {
                     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return;
+                    const valve = this.resyncStreak < 2;
+                    if (valve && typeof cursor === "number") this.helloCursor.set(socket, cursor);
                     const archiveSince = this.callbacks.archiveSince?.();
                     socket.send(
                         JSON.stringify({
                             op: "hello",
                             token: this.token,
                             cursor,
+                            ...(valve ? { max_replay: MAX_CLIENT_REPLAY } : {}),
                             ...(archiveSince !== undefined ? { archive_since: archiveSince } : {}),
                         }),
                     );
                 })
                 .catch((error) => {
-                    this.callbacks.onState(
-                        "offline",
-                        error instanceof Error ? error.message : "Could not read sync cursor",
-                    );
+                    // A replaced socket's failed cursor read must not mark the live one offline.
+                    if (socket !== this.socket) return;
+                    this.reportState("offline", error instanceof Error ? error.message : "Could not read sync cursor");
                     socket.close();
                 });
         };
@@ -269,14 +337,19 @@ export class JournalConnection {
         };
 
         socket.onclose = (event) => {
-            // A socket that was replaced (a suspended one whose close handshake finishes after the tab
-            // opened its successor) must not touch the current connection's state or retry.
+            // guard the ENTIRE handler by socket identity. resyncFromSnapshot clears this.socket and
+            // reconnects at delay 0, and a suspended socket's close handshake can finish after the tab
+            // opened its successor, so a superseded socket's (late) close event can fire after the
+            // replacement socket is open and welcomed. Without this guard the stale close would set
+            // the shared `welcomed` flag false and publish "connecting", disabling sends/acks on an
+            // otherwise-live socket. A stale close carries no state that applies to the current socket, so drop it.
             if (this.socket !== socket) return;
             this.socket = undefined;
             this.welcomed = false;
+            this.clearWelcomeTimer();
             if (this.stopped || this.suspended || this.replacingSnapshot) return;
             const reason = event.code === 1000 ? undefined : event.reason || "Connection interrupted";
-            this.callbacks.onState(navigator.onLine ? "connecting" : "offline", reason);
+            this.reportState(navigator.onLine ? "connecting" : "offline", reason);
             this.scheduleReconnect();
         };
     }
@@ -377,10 +450,32 @@ export class JournalConnection {
             return;
         }
 
+        // RPC replies (and pending-RPC error replies) are correlated by request id and stay valid;
+        // anything else an abandoned socket delivered belongs to the sync state the snapshot is
+        // replacing.
+        if (this.abandonedSockets.has(socket) && !this.isRpcReply(frame)) return;
+
         if (frame.kind === "control") {
             if (frame.op === "hello_ok") {
+                // A welcome drained from the queue after its socket was replaced belongs to a dead
+                // socket: it must not mark the replacement online or clear its welcome deadline.
+                if (socket !== this.socket) return;
+                const helloCursor = this.helloCursor.get(socket);
+                if (
+                    helloCursor !== undefined &&
+                    typeof frame.seq === "number" &&
+                    frame.seq - helloCursor > MAX_CLIENT_REPLAY
+                ) {
+                    // A journal that ignored hello.max_replay is about to replay a gap too large to be
+                    // worth it. Abandon this socket (its queued replay frames are dropped) and take the
+                    // same path as the server's snapshot_required valve.
+                    await this.resyncFromSnapshot(socket);
+                    return;
+                }
                 this.welcomed = true;
+                this.clearWelcomeTimer();
                 this.retryAttempt = 0;
+                this.resyncStreak = 0;
                 this.callbacks.onState("online");
                 await this.callbacks.onReady(frame);
                 return;
@@ -399,24 +494,40 @@ export class JournalConnection {
         await this.callbacks.onFrame(frame);
     }
 
-    // Drop `socket`, re-snapshot, then reconnect with the fresh cursor.
+    /**
+     * Drop `socket`, re-snapshot, reconnect with the fresh cursor — the server's snapshot_required
+     * valve and the client's own replay valve share it. A failed snapshot must not wedge the
+     * connection: the socket's close event was swallowed while replacingSnapshot was set, so this
+     * method owns the reconnect on both paths. After a failure it backs off (the retry ladder)
+     * instead of reconnecting at once, since the same gap would just trip the valve again.
+     */
     private async resyncFromSnapshot(socket: WebSocket): Promise<void> {
         this.abandonedSockets.add(socket);
         this.replacingSnapshot = true;
         socket.close(1000, "replacing snapshot");
-        let failure: { error: unknown } | undefined;
+        // Detach now rather than waiting for the close event: the reconnect
+        // below must not find this socket still current, and onclose's identity guard then makes
+        // the late event a no-op.
+        if (this.socket === socket) {
+            this.socket = undefined;
+            this.welcomed = false;
+            this.clearWelcomeTimer();
+        }
+        let failed = false;
         try {
             await this.callbacks.onSnapshotRequired();
         } catch (error) {
-            failure = { error };
+            failed = true;
+            console.warn("matron:resync", { event: "snapshot_failed" });
+            this.reportState("connecting", error instanceof Error ? error.message : "Sync failed");
         } finally {
             this.replacingSnapshot = false;
         }
+        if (!failed) this.resyncStreak += 1;
         // The socket's close event returned early while the snapshot was being replaced, so this is
-        // the only retry: it must happen on failure too, and also when the tab was shown meanwhile
-        // (the visibility handler left the reopening to this path).
-        this.scheduleReconnect(failure ? undefined : 0);
-        if (failure) throw failure.error;
+        // the only retry: it must happen on failure too (with backoff), and also when the tab was
+        // shown meanwhile (the visibility handler left the reopening to this path).
+        this.scheduleReconnect(failed ? undefined : 0);
     }
 
     private async handleJournalBatch(frames: JournalEvent[], socket: WebSocket): Promise<void> {
@@ -433,6 +544,10 @@ export class JournalConnection {
         if (pending.backoffTimer !== undefined) window.clearTimeout(pending.backoffTimer);
         this.pendingRpc.delete(requestId);
         pending.resolve(reply);
+    }
+
+    private isRpcReply(frame: unknown): boolean {
+        return this.isFastPathFrame(frame);
     }
 
     private isFastPathFrame(frame: unknown): frame is ServerFrame {
@@ -453,7 +568,7 @@ export class JournalConnection {
         this.abandonedSockets.add(socket);
         // A socket that is no longer current reports nothing: its successor owns the state.
         if (socket === this.socket) {
-            this.callbacks.onState("offline", error instanceof Error ? error.message : "Sync failed");
+            this.reportState("offline", error instanceof Error ? error.message : "Sync failed");
         }
         socket.close();
     }
@@ -476,6 +591,11 @@ export class JournalConnection {
         if (decoded.unknownKind) console.warn("matron:frame", { reason: `unknown_kind:${decoded.unknownKind}` });
         if (decoded.narrowed) console.warn("matron:frame", { reason: `narrowed:${decoded.narrowed.join(",")}` });
         const frame = decoded.frame;
+
+        if (frame.kind === "control" && frame.op === "hello_ok" && socket === this.socket) {
+            this.helloSocket = socket;
+            this.clearWelcomeTimer();
+        }
 
         if (frame.kind === "journal" && this.callbacks.onJournalBatch) {
             const open = this.openJournalBatch;
@@ -508,8 +628,24 @@ export class JournalConnection {
         console.warn("matron:rpc", { event, request_id: requestId });
     }
 
+    // Publish a state change. The technical reason is logged; the banner gets plain words.
+    private reportState(state: ConnectionState, reason?: string): void {
+        if (reason === undefined) {
+            this.callbacks.onState(state);
+            return;
+        }
+        console.warn("matron:connection", { state, reason });
+        this.callbacks.onState(state, navigator.onLine ? RECONNECTING_NOTICE : OFFLINE_NOTICE);
+    }
+
+    private clearWelcomeTimer(): void {
+        if (this.welcomeTimer !== undefined) window.clearTimeout(this.welcomeTimer);
+        this.welcomeTimer = undefined;
+    }
+
     private scheduleReconnect(delayOverride?: number): void {
-        if (this.stopped || this.suspended || this.retryTimer !== undefined || !navigator.onLine) return;
+        if (this.stopped || this.suspended || this.replacingSnapshot) return;
+        if (this.retryTimer !== undefined || !navigator.onLine) return;
         const baseDelay = delayOverride ?? RETRY_DELAYS_MS[Math.min(this.retryAttempt++, RETRY_DELAYS_MS.length - 1)];
         const delay = delayOverride === undefined ? Math.round(baseDelay * (0.8 + Math.random() * 0.4)) : baseDelay;
         this.retryTimer = window.setTimeout(() => {

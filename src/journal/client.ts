@@ -316,6 +316,9 @@ export const RPC_CREATE_WATCHDOG_MS = 30_000;
 export const RPC_CREATE_STALLED_NOTICE =
     "New session is still starting — it will appear once it syncs. Refresh if it doesn't.";
 const BACKFILL_SNAPSHOT_TIMEOUT_MS = 10_000;
+// Deadline for the snapshot a sync resync waits on: a held request must reject into the connection's
+// retry ladder rather than leave sync offline until the transport gives up.
+const RESYNC_SNAPSHOT_TIMEOUT_MS = 30_000;
 // How long after start-up the one-off room-membership backfill reads its snapshot, so it never
 // competes with the first paint and the first history read.
 const MEMBERSHIP_BACKFILL_DELAY_MS = 5_000;
@@ -638,6 +641,8 @@ export class MatronJournalClient {
     // `seen` / `item_seen` over the socket. Separate from read_marker and the unread badge.
     public readonly seen = new SeenTracker({ send: (op) => this.connection?.send(op) ?? false });
     private readonly history = new Map<string, ConversationHistoryState>();
+    /** Latest history-load generation per conversation: only the newest load may touch loading/pagination state. */
+    private readonly historyLoadGen = new Map<string, number>();
     // The latest-history-page fetch a spawn consent item made per conversation, keyed
     // `${sessionGen}:${convoId}`: in flight (later reads wait on it) or done (a card that is not in
     // that page is not asked for again). A failed fetch is forgotten so the next read retries.
@@ -1710,7 +1715,15 @@ export class MatronJournalClient {
         const database = this.database;
         const api = this.api;
         const gen = this.sessionGen;
-        const ownsLoad = (): boolean => this.sessionGen === gen && this.database === database && this.api === api;
+        const loadGen = (this.historyLoadGen.get(conversationId) ?? 0) + 1;
+        this.historyLoadGen.set(conversationId, loadGen);
+        // A resync can reset loadingHistory while a load is pending and start a newer one; the older
+        // load then stops owning the loading flag and pagination state.
+        const ownsLoad = (): boolean =>
+            this.sessionGen === gen &&
+            this.database === database &&
+            this.api === api &&
+            this.historyLoadGen.get(conversationId) === loadGen;
         const history = this.history.get(conversationId) ?? { initialized: false, hasMore: true };
         if (history.initialized && !history.hasMore) return;
 
@@ -4429,6 +4442,14 @@ export class MatronJournalClient {
         }
     }
 
+    /**
+     * Operator-triggered reconnect: skips any pending backoff and opens a socket now (see
+     * JournalConnection.reconnectNow).
+     */
+    public reconnect(): void {
+        this.connection?.reconnectNow();
+    }
+
     public async loadMemories(): Promise<void> {
         const api = this.api;
         if (!api) return;
@@ -6005,7 +6026,22 @@ export class MatronJournalClient {
             textStreams: {},
             toolStreams: {},
         });
-        const snapshot = await api.snapshot();
+        const controller = new AbortController();
+        let timeoutTimer: number | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timeoutTimer = window.setTimeout(() => {
+                reject(new Error("snapshot timeout"));
+                controller.abort();
+            }, RESYNC_SNAPSHOT_TIMEOUT_MS);
+        });
+        const call = api.snapshot(controller.signal);
+        void call.catch(() => undefined);
+        let snapshot: SnapshotResponse;
+        try {
+            snapshot = await Promise.race([call, timeout]);
+        } finally {
+            window.clearTimeout(timeoutTimer);
+        }
         if (!owns()) return;
         await db.replaceWithSnapshot(snapshot);
         if (!owns()) return;
@@ -6070,8 +6106,11 @@ export class MatronJournalClient {
         // Mirror the journal-event path and abort any in-flight upload to a now-child convo so it can't
         // egress to a read-only transcript. Guarded to skip work when idle.
         if (this.uploadConvos.size > 0) this.abortUploadsForChildConvos();
-        if (selectedConversation) await this.selectConversation(selectedConversation.id, { clearUnread: false });
-        else if (this.state.session) storeSelectedConversation(this.state.session, undefined);
+        // Not awaited: the history load has no deadline of its own, and the caller holds the reconnect
+        // gate until this returns. A stalled history request must not keep sync offline.
+        if (selectedConversation) {
+            void this.selectConversation(selectedConversation.id, { clearUnread: false }).catch(() => undefined);
+        } else if (this.state.session) storeSelectedConversation(this.state.session, undefined);
     }
 
     /** The tab was shown, hidden, focused or blurred. Only showing and hiding change what is viewed. */
