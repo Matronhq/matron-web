@@ -18,6 +18,7 @@ import webpack from "webpack";
 import "webpack-dev-server";
 
 import packageJson from "./package.json" with { type: "json" };
+import { shellFiles } from "./scripts/pwa/shell-list.mjs";
 
 dotenv.config();
 
@@ -41,23 +42,21 @@ class VersionAssetPlugin {
     }
 }
 
-// Writes the offline shell list into sw.js: the page ("./") plus the main entry's bundles and the
-// woff2 fonts, all with content hashes. The list changes with every build that
-// changes the app, so the browser sees a new worker and refreshes the cache (shell-sw.ts).
+// Lazy chunks fetched on first use rather than at idle, by webpackChunkName. They go in the shell
+// so an installed app can still open them offline.
+const SHELL_ON_FIRST_USE = ["media-viewer"];
+
+// Writes the offline shell list into sw.js: the page ("./"), the main entry's bundles, the
+// chunks named in SHELL_ON_FIRST_USE and the woff2 fonts, all with content hashes (shell-list.mjs).
+// The list changes with every build that changes the app, so the browser sees a new worker and
+// refreshes the cache (shell-sw.ts).
 class ShellListPlugin {
     apply(compiler) {
         compiler.hooks.thisCompilation.tap("ShellListPlugin", (compilation) => {
             compilation.hooks.processAssets.tap(
                 { name: "ShellListPlugin", stage: webpack.Compilation.PROCESS_ASSETS_STAGE_PRE_PROCESS },
                 () => {
-                    const entry = compilation.entrypoints.get("main");
-                    const files = new Set(["./"]);
-                    for (const chunk of entry.chunks)
-                        for (const file of [...chunk.files, ...chunk.auxiliaryFiles])
-                            if (!file.endsWith(".map")) files.add(file);
-                    // The stylesheet's fonts are emitted as separate assets, not entry files.
-                    for (const name of Object.keys(compilation.assets)) if (name.endsWith(".woff2")) files.add(name);
-                    const list = [...files].sort();
+                    const list = shellFiles(compilation, SHELL_ON_FIRST_USE);
                     const build = createHash("sha256").update(list.join("\n")).digest("hex").slice(0, 12);
                     const marker = "self.__MATRON_SHELL__";
                     compilation.updateAsset("sw.js", (source) => {
