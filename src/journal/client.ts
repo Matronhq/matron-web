@@ -6010,6 +6010,11 @@ export class MatronJournalClient {
         });
         const snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
         if (!owns()) return;
+        // The replace below wipes stored events: a history load still in flight (one that began before
+        // or during the snapshot wait) must not record pagination for a page that is about to vanish.
+        this.history.clear();
+        for (const [id, n] of this.historyLoadGen) this.historyLoadGen.set(id, n + 1);
+        this.patch({ loadingHistory: false });
         await db.replaceWithSnapshot(snapshot);
         if (!owns()) return;
         await this.reconcilePersistedOwnMessages(db);

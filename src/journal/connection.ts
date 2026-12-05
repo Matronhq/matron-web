@@ -174,7 +174,7 @@ export class JournalConnection {
             // this never leaves two live sockets or a double-scheduled retry.
             // Like stop and suspendForHidden, abandon it: a hello_ok and replay already on their way
             // must not apply alongside the new socket's replay (listeners would fire twice).
-            this.detach()?.close(1000, "manual reconnect");
+            this.detach()?.close(1000);
         }
         window.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
@@ -484,7 +484,8 @@ export class JournalConnection {
             await this.callbacks.onSnapshotRequired();
         } catch (error) {
             failed = true;
-            this.reportState("connecting", error instanceof Error ? error.message : "Sync failed");
+            // stop() already published offline; a late failure must not turn it back into connecting.
+            if (!this.stopped) this.reportState("connecting", error instanceof Error ? error.message : "Sync failed");
         } finally {
             this.replacingSnapshot = false;
         }
