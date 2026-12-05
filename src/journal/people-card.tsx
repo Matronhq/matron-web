@@ -374,9 +374,9 @@ export function handoverCountsText(details: HandoverDetails): string {
 
 function formatSize(bytes: number | null): string {
     if (bytes === null) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KiB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+    if (bytes < 1000) return `${bytes} B`;
+    if (bytes < 1000 * 1000) return `${Math.round(bytes / 1000)} KB`;
+    return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
 }
 
 export const HANDOVER_REPLY_HINT =
