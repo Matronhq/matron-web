@@ -52,6 +52,7 @@ import {
     type NotifyDeviceLevel,
     type NotifyMode,
 } from "./notifications";
+import { COORDINATOR_LOCKED } from "./coordinator-consent";
 import { displayTitle } from "./SessionTag";
 import { getSnapshot, setTheme, subscribe, type ThemePref } from "./theme";
 import { plainToolCards, setPlainToolCards, subscribePlainToolCards } from "./step-phrases";
@@ -363,9 +364,25 @@ function CoordinatorSettings({
         () => client.getSnapshot().userSettings,
     )?.auto_approve_coordinator_spawns;
     const autoSpawnsError = useSyncExternalStore(client.subscribe, () => client.getSnapshot().spawnApprovalError);
+    // The Coordinator and its approval switches stay disabled until the approval-key state is
+    // known to be open: a change sent unsigned to an account with a key is refused anyway.
+    const keyLock = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeyLock);
+    const keysError = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeysError);
+    const locked = keyLock !== false;
+    const note = keyLock ? COORDINATOR_LOCKED : keyLock === undefined && !keysError ? "Checking…" : "";
     const [saveError, setSaveError] = useState<string>();
 
-    useEffect(() => void client.loadCoordinatorConsent(), [client]);
+    useEffect(() => {
+        void client.loadCoordinatorConsent();
+        void client.loadApprovalKeys();
+        // A key enrolled or revoked on another device meanwhile: read it again when the page is
+        // shown again, rather than on a timer.
+        const onVisible = (): void => {
+            if (document.visibilityState === "visible") void client.loadApprovalKeys();
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, [client]);
 
     const enabled = state?.enabled;
     const transfers = transferState?.enabled;
@@ -397,6 +414,7 @@ function CoordinatorSettings({
                                         <button
                                             type="button"
                                             className="mj_SettingsSheet_rowButton"
+                                            disabled={locked}
                                             onClick={onChooseCoordinator}
                                         >
                                             Change…
@@ -405,6 +423,7 @@ function CoordinatorSettings({
                                     <button
                                         type="button"
                                         className="mj_SettingsSheet_rowButton mj_SettingsSheet_rowButton_critical"
+                                        disabled={locked}
                                         onClick={() => void clear()}
                                     >
                                         Clear
@@ -418,6 +437,7 @@ function CoordinatorSettings({
                                     <button
                                         type="button"
                                         className="mj_SettingsSheet_rowButton"
+                                        disabled={locked}
                                         onClick={onChooseCoordinator}
                                     >
                                         Choose…
@@ -442,6 +462,7 @@ function CoordinatorSettings({
                             role="switch"
                             className="mj_SettingsSheet_switch"
                             data-setting="coordinator-consent"
+                            disabled={locked}
                             aria-checked={enabled}
                             aria-labelledby="mj-settings-coordinator-consent"
                             aria-describedby="mj-settings-coordinator-consent-help"
@@ -465,6 +486,7 @@ function CoordinatorSettings({
                             role="switch"
                             className="mj_SettingsSheet_switch"
                             data-setting="coordinator-transfer-consent"
+                            disabled={locked}
                             aria-checked={transfers}
                             aria-labelledby="mj-settings-coordinator-transfers"
                             aria-describedby="mj-settings-coordinator-transfers-help"
@@ -488,6 +510,23 @@ function CoordinatorSettings({
                             }
                         />
                     </div>
+                )}
+                {/* Always mounted, so a lock that arrives later is announced; empty it takes no room. */}
+                <p className={note ? "mj_SettingsSheet_help" : "mj_SrOnly"} data-setting="approval-lock" role="status">
+                    {note}
+                </p>
+                {keysError && keyLock === undefined && (
+                    <p className="mj_SettingsSheet_help mj_SettingsSheet_lockNote_retry" role="alert">
+                        <span>{keysError}</span>
+                        <button
+                            type="button"
+                            className="mj_SettingsSheet_rowButton"
+                            data-setting="approval-keys-retry"
+                            onClick={() => void client.loadApprovalKeys()}
+                        >
+                            Retry
+                        </button>
+                    </p>
                 )}
                 {onOpenRoutines && (
                     <div className="mj_SettingsSheet_row">

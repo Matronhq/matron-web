@@ -24,6 +24,8 @@ import { JournalConnection } from "./connection";
 import { viewingConvoId, watchTabFocus } from "./viewing";
 import { effectiveUnread, makeIdSetStore, type IdSetStore } from "./conversation-flags";
 import {
+    COORDINATOR_LOCKED,
+    parseApprovalKeyLock,
     parseCoordinatorConsent,
     parseCoordinatorTransferConsent,
     resetSessionStops,
@@ -773,6 +775,8 @@ export class MatronJournalClient {
     // clears it.
     private defaultsErrorKey?: UserDefaultKey;
     private defaultsSeq = 0;
+    // Bumped by each GET /approval-keys and by an approval refusal: only the latest answer applies.
+    private approvalKeysSeq = 0;
     private defaultsViewers = 0;
     // Per-box defaults (Settings → Boxes). What the group shows for a box is its journal value
     // (`boxDefaultsServer`, from GET /devices, a PUT answer or a `box_defaults` frame) with the
@@ -3325,6 +3329,56 @@ export class MatronJournalClient {
     }
 
     /**
+     * GET /approval-keys: whether the account has a live approval key (`approvalKeyLock`). Settings
+     * reads it on open and when the page is shown again. A journal without the route (404) has no
+     * keys. Any other failure is tried once more; if the state is still unknown after that,
+     * `approvalKeysError` says so (Settings keeps the guarded rows locked and offers a retry). A
+     * failed re-read keeps a state already known. Reads can overlap (Settings shown again, an
+     * `approval_invalid` refusal); an answer that a newer read or refusal has superseded is dropped.
+     */
+    public async loadApprovalKeys(): Promise<void> {
+        const api = this.api;
+        if (!api) return;
+        const seq = ++this.approvalKeysSeq;
+        this.patch({ approvalKeysError: undefined });
+        const stale = (): boolean => this.api !== api || this.approvalKeysSeq !== seq;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+                const lock = parseApprovalKeyLock(await api.approvalKeys());
+                if (stale()) return;
+                if (lock !== undefined) {
+                    this.patch({ approvalKeyLock: lock });
+                    return;
+                }
+            } catch (error) {
+                if (stale()) return;
+                if (error instanceof JournalApiError && error.status === 404) {
+                    this.patch({ approvalKeyLock: false });
+                    return;
+                }
+            }
+        }
+        this.patch({ approvalKeysError: "Couldn't check approval keys." });
+    }
+
+    /**
+     * A Coordinator write the journal refused for want of a signed approval. `approval_required`
+     * means the account has a live key: the rows lock, and their note replaces the error. An
+     * `approval_invalid` only says the statement failed, so the key state is read again.
+     * Returns what to tell the user: undefined when the refusal locked the rows (their note says it).
+     */
+    private refusalMessage(error: unknown): string | undefined {
+        const code = error instanceof JournalApiError ? error.code : undefined;
+        if (code === "approval_required") {
+            this.approvalKeysSeq += 1; // newer than any read still in flight
+            this.patch({ approvalKeyLock: true });
+            return undefined;
+        }
+        if (code === "approval_invalid") void this.loadApprovalKeys();
+        return errorMessage(error);
+    }
+
+    /**
      * PUT /coordinator {consent}. The switch moves at once; a failed write puts it back to the
      * journal's last known value and says why. Writes go one at a time, in tap order, so the
      * journal ends on the last tap, and only the latest write's answer moves the switch.
@@ -3344,9 +3398,15 @@ export class MatronJournalClient {
                 this.coordinatorConsentConfirmed = stored;
                 if (this.coordinatorConsentEpoch === epoch) this.patch({ coordinatorConsent: { enabled: stored } });
             } catch (error) {
-                if (this.api !== api || this.coordinatorConsentEpoch !== epoch) return;
+                if (this.api !== api) return;
+                // An approval refusal locks the rows, whose note says where to make the change.
+                const message = this.refusalMessage(error);
+                if (this.coordinatorConsentEpoch !== epoch) return;
                 this.patch({
-                    coordinatorConsent: { enabled: this.coordinatorConsentConfirmed, error: errorMessage(error) },
+                    coordinatorConsent: {
+                        enabled: this.coordinatorConsentConfirmed,
+                        error: message,
+                    },
                 });
             } finally {
                 if (this.api === api) {
@@ -3381,11 +3441,13 @@ export class MatronJournalClient {
                     this.patch({ coordinatorTransferConsent: { enabled: stored } });
                 }
             } catch (error) {
-                if (this.api !== api || this.coordinatorTransferEpoch !== epoch) return;
+                if (this.api !== api) return;
+                const message = this.refusalMessage(error);
+                if (this.coordinatorTransferEpoch !== epoch) return;
                 this.patch({
                     coordinatorTransferConsent: {
                         enabled: this.coordinatorTransferConfirmed,
-                        error: errorMessage(error),
+                        error: message,
                     },
                 });
             } finally {
@@ -3471,7 +3533,8 @@ export class MatronJournalClient {
             if (error instanceof JournalApiError && error.status === 404) {
                 return "That conversation can't be the Coordinator: it no longer exists, or it isn't yours.";
             }
-            return `Couldn't change the Coordinator: ${errorMessage(error)}`;
+            const message = this.api === api ? this.refusalMessage(error) : errorMessage(error);
+            return message === undefined ? COORDINATOR_LOCKED : `Couldn't change the Coordinator: ${message}`;
         }
     }
 
