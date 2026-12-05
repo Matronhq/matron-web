@@ -802,6 +802,22 @@ describe("client replay valve", () => {
         expect(cb.onSnapshotRequired).toHaveBeenCalledTimes(1);
     });
 
+    it("does not report a failed snapshot after stop()", async () => {
+        const cb = callbacks(0);
+        let fail: (error: Error) => void = () => undefined;
+        cb.onSnapshotRequired.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (fail = reject)));
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+        const { connection } = await welcomedAt(0, MAX_CLIENT_REPLAY + 1, cb);
+        await settle();
+        connection.stop();
+        cb.onState.mockClear();
+        fail(new Error("snapshot failed"));
+        await settle();
+
+        expect(cb.onState).not.toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
     it("reports a failed snapshot and retries instead of throwing", async () => {
         const cb = callbacks(0);
         cb.onSnapshotRequired.mockRejectedValueOnce(new Error("snapshot failed"));

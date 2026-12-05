@@ -616,6 +616,29 @@ describe("MatronJournalClient state handling", () => {
         expect(client.getSnapshot().loadingHistory).toBe(false);
     });
 
+    it("forgets history a load recorded while a resync snapshot was in flight", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        let finishSnapshot: (value: unknown) => void = () => undefined;
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+            snapshot: jest.fn(() => new Promise((resolve) => (finishSnapshot = resolve))),
+        } as never;
+
+        const load = client.loadOlderHistory();
+        const resync = state.replaceSnapshot();
+        // The page lands while the snapshot is still being fetched, then the replace wipes the stored events.
+        pages[0]({ events: [] });
+        await load;
+        finishSnapshot({ seq: 1, conversations: [] });
+        await resync;
+
+        expect(state.history.get(state.state.selectedConversationId!)).toBeUndefined();
+    });
+
     it("rejects a resync snapshot request that never settles, so the retry ladder takes over", async () => {
         jest.useFakeTimers();
         try {
