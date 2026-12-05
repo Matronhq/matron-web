@@ -358,7 +358,13 @@ export function humanizeSize(bytes: number): string {
         value /= 1000;
         unit += 1;
     }
-    const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    let rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    // Rounding can reach 1000 (999,960 B → 1000 KB); roll over to the next unit.
+    while (rounded >= 1000 && unit < SIZE_UNITS.length - 1) {
+        value /= 1000;
+        unit += 1;
+        rounded = Math.round(value * 10) / 10;
+    }
     return `${rounded} ${SIZE_UNITS[unit]}`;
 }
 
