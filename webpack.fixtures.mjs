@@ -78,6 +78,7 @@ export default () => ({
         new webpack.DefinePlugin({
             "process.env.VERSION": JSON.stringify("fixtures"),
             "process.env.PUBLIC_PATH": JSON.stringify("/"),
+            "process.env.OFFLINE_SHELL_OFF": JSON.stringify(""),
         }),
     ],
 });
