@@ -369,6 +369,7 @@ function CoordinatorSettings({
     const keyLock = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeyLock);
     const keysError = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeysError);
     const locked = keyLock !== false;
+    const note = keyLock ? COORDINATOR_LOCKED : keyLock === undefined && !keysError ? "Checking…" : "";
     const [saveError, setSaveError] = useState<string>();
 
     useEffect(() => {
@@ -510,20 +511,12 @@ function CoordinatorSettings({
                         />
                     </div>
                 )}
-                {keyLock === true || (keyLock === undefined && !keysError) ? (
-                    <p
-                        className="mj_SettingsSheet_help mj_SettingsSheet_lockNote"
-                        data-setting="approval-lock"
-                        role="status"
-                    >
-                        {keyLock ? COORDINATOR_LOCKED : "Checking…"}
-                    </p>
-                ) : keyLock === undefined ? (
-                    <p
-                        className="mj_SettingsSheet_help mj_SettingsSheet_lockNote mj_SettingsSheet_lockNote_retry"
-                        data-setting="approval-lock"
-                        role="alert"
-                    >
+                {/* Always mounted, so a lock that arrives later is announced; empty it takes no room. */}
+                <p className={note ? "mj_SettingsSheet_help" : "mj_SrOnly"} data-setting="approval-lock" role="status">
+                    {note}
+                </p>
+                {keysError && keyLock === undefined && (
+                    <p className="mj_SettingsSheet_help mj_SettingsSheet_lockNote_retry" role="alert">
                         <span>{keysError}</span>
                         <button
                             type="button"
@@ -534,7 +527,7 @@ function CoordinatorSettings({
                             Retry
                         </button>
                     </p>
-                ) : null}
+                )}
                 {onOpenRoutines && (
                     <div className="mj_SettingsSheet_row">
                         <span>Routines</span>

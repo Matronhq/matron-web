@@ -78,6 +78,19 @@ describe("client approval-key lock", () => {
         expect(blip.getSnapshot().approvalKeyLock).toBe(true);
     });
 
+    it("clears the earlier failure when a new check starts, and keeps the lock it already knew", async () => {
+        const pending = new Promise(() => undefined);
+        const approvalKeys = jest.fn().mockRejectedValue(new Error("offline"));
+        const client = clientWith({ approvalKeys }, { approvalKeyLock: true });
+        await client.loadApprovalKeys();
+        expect(client.getSnapshot().approvalKeysError).toBe("Couldn't check approval keys.");
+
+        approvalKeys.mockReturnValue(pending);
+        void client.loadApprovalKeys();
+        expect(client.getSnapshot().approvalKeysError).toBeUndefined();
+        expect(client.getSnapshot().approvalKeyLock).toBe(true);
+    });
+
     it("locks when a consent switch's write is refused for want of an approval", async () => {
         const client = clientWith(
             {

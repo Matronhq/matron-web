@@ -3340,6 +3340,7 @@ export class MatronJournalClient {
         const api = this.api;
         if (!api) return;
         const seq = ++this.approvalKeysSeq;
+        this.patch({ approvalKeysError: undefined });
         const stale = (): boolean => this.api !== api || this.approvalKeysSeq !== seq;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
