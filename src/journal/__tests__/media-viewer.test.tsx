@@ -442,3 +442,246 @@ describe("MediaViewer overlay", () => {
         expect(rendered.container.querySelector(".mj_MediaViewer_retry")).not.toBeNull();
     });
 });
+
+describe("MediaViewer zoom controls", () => {
+    let rendered: { container: HTMLDivElement; root: Root } | undefined;
+
+    beforeAll(() => {
+        (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    });
+
+    afterEach(async () => {
+        if (rendered) {
+            await act(async () => rendered?.root.unmount());
+            rendered.container.remove();
+            rendered = undefined;
+        }
+    });
+
+    const button = (label: string): HTMLButtonElement =>
+        rendered!.container.querySelector<HTMLButtonElement>(`.mj_MediaViewer_zoom button[aria-label="${label}"]`)!;
+    const percent = (): string => rendered!.container.querySelector(".mj_MediaViewer_zoomPct")!.textContent!;
+    const scale = (selector: string): number =>
+        Number(/scale\(([\d.]+)\)/.exec(rendered!.container.querySelector<HTMLElement>(selector)!.style.transform)![1]);
+    /** What a browser sends for one press on a button: pointerdown, mousedown, mouseup, click. */
+    const press = async (target: HTMLElement, detail = 1): Promise<void> => {
+        await act(async () => {
+            target.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, detail }));
+            target.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, detail }));
+            // The second press of a quick pair is also a double click, which bubbles to the stage.
+            if (detail === 2) target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, button: 0, detail }));
+        });
+    };
+
+    // iOS delivers touch release before compatibility mouse events. A quick second tap may
+    // be consumed by double-tap recognition instead of delivering another click.
+    const touchRelease = async (target: HTMLElement, id: number, cancelable = true): Promise<boolean> => {
+        const touch = {
+            identifier: id,
+            target,
+            clientX: 20,
+            clientY: 20,
+            pageX: 20,
+            pageY: 20,
+            screenX: 20,
+            screenY: 20,
+            radiusX: 1,
+            radiusY: 1,
+            rotationAngle: 0,
+            force: 1,
+        } satisfies Touch;
+        const end = new TouchEvent("touchend", {
+            bubbles: true,
+            cancelable,
+            touches: [],
+            changedTouches: [touch],
+        });
+        await act(async () => {
+            for (const type of ["pointerdown", "pointerup"]) {
+                const pointer = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+                Object.defineProperty(pointer, "pointerType", { value: "touch" });
+                target.dispatchEvent(pointer);
+                if (type === "pointerdown") {
+                    target.dispatchEvent(
+                        new TouchEvent("touchstart", { bubbles: true, touches: [touch], changedTouches: [touch] }),
+                    );
+                }
+            }
+            target.dispatchEvent(end);
+        });
+        return end.defaultPrevented;
+    };
+
+    it.each(["image", "pdf"] as const)(
+        "%s: rapid touch releases step immediately without compatibility clicks",
+        async (kind) => {
+            if (kind === "image") await openImage();
+            else await openPdf();
+            const selector = kind === "image" ? ".mj_MediaViewer_img" : ".mj_MediaViewer_canvas";
+            let expected = 1;
+            let id = 0;
+            for (const [label, factor, count] of [
+                ["Zoom in", 1.25, 4],
+                ["Zoom out", 1 / 1.25, 2],
+                ["Zoom in", 1.25, 3],
+                ["Zoom out", 1 / 1.25, 8],
+            ] as const) {
+                const target = button(label);
+                for (let i = 0; i < count; i++) {
+                    const cancelled = await touchRelease(target, ++id);
+                    // Compatibility click only follows an uncancelled touchend. It can be delayed
+                    // or absent on the second tap. The scale must already be updated on release.
+                    expected = Math.max(1, expected * factor);
+                    expect(scale(selector)).toBeCloseTo(expected);
+                    expect(cancelled).toBe(true);
+                    if (i % 2 === 1) {
+                        await act(async () =>
+                            target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })),
+                        );
+                    }
+                    expect(scale(selector)).toBeCloseTo(expected);
+                }
+            }
+            // Mouse/keyboard activation still goes through the native click handler.
+            await act(async () => button("Zoom in").click());
+            expect(scale(selector)).toBeCloseTo(1.25);
+            await act(async () =>
+                rendered!.container
+                    .querySelector(selector)!
+                    .dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
+            );
+            expect(scale(selector)).toBe(1);
+        },
+    );
+
+    it("non-cancelable touch releases fall back to clicks (including a double-click pair)", async () => {
+        await openImage();
+        const target = button("Zoom in");
+        for (const detail of [1, 2]) {
+            expect(await touchRelease(target, detail, false)).toBe(false);
+            await act(async () => {
+                target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+                if (detail === 2) target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail }));
+            });
+        }
+        expect(scale(".mj_MediaViewer_img")).toBeCloseTo(1.5625);
+    });
+
+    it("image: rapid touch taps clamp at maximum scale", async () => {
+        await openImage();
+        const target = button("Zoom in");
+        for (let i = 0; i < 16; i++) expect(await touchRelease(target, i)).toBe(true);
+        expect(scale(".mj_MediaViewer_img")).toBe(10);
+    });
+
+    async function openImage(): Promise<void> {
+        rendered = await render(
+            <MediaViewer
+                client={stubClient()}
+                items={[item({ mediaId: "img-1", kind: "raster", filename: "photo.png" })]}
+                initialMediaId="img-1"
+                opener={null}
+                onClose={() => {}}
+            />,
+        );
+        // A 2000px-wide photo fitted into 800px: fit is 40%, 100% is a 2.5x scale.
+        const img = rendered.container.querySelector<HTMLImageElement>(".mj_MediaViewer_img")!;
+        Object.defineProperty(img, "naturalWidth", { value: 2000 });
+        Object.defineProperty(img, "clientWidth", { value: 800 });
+        await act(async () => img.dispatchEvent(new Event("load")));
+    }
+
+    async function openPdf(): Promise<void> {
+        (globalThis as { fetch?: unknown }).fetch = jest
+            .fn()
+            .mockResolvedValue({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
+        rendered = await render(
+            <MediaViewer
+                client={stubClient()}
+                items={[
+                    item({
+                        mediaId: "pdf-1",
+                        kind: "pdf",
+                        fileKind: "pdf",
+                        isImageEvent: false,
+                        contentType: "application/pdf",
+                        filename: "report.pdf",
+                    }),
+                ]}
+                initialMediaId="pdf-1"
+                opener={null}
+                onClose={() => {}}
+            />,
+        );
+        await act(async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+        });
+        delete (globalThis as { fetch?: unknown }).fetch;
+    }
+
+    it("image: + zooms in and − zooms out from fit", async () => {
+        await openImage();
+        await press(button("Zoom in"));
+        expect(percent()).toBe("50%");
+        await press(button("Zoom out"));
+        expect(percent()).toBe("40%");
+        // At fit, − stays at fit; it never jumps to 100%.
+        await press(button("Zoom out"));
+        expect(percent()).toBe("40%");
+    });
+
+    it("image: + and − step from 100%", async () => {
+        await openImage();
+        await press(button("Toggle fit and 100%"));
+        expect(percent()).toBe("100%");
+        await press(button("Zoom in"));
+        expect(percent()).toBe("125%");
+        await press(button("Zoom out"));
+        await press(button("Zoom out"));
+        expect(percent()).toBe("80%");
+    });
+
+    it("image: quick repeated clicks keep going the way they were clicked", async () => {
+        await openImage();
+        await press(button("Zoom in"));
+        await press(button("Zoom in"), 2);
+        await press(button("Zoom in"));
+        await press(button("Zoom in"), 2);
+        expect(percent()).toBe("98%");
+        await press(button("Zoom out"));
+        await press(button("Zoom out"), 2);
+        expect(percent()).toBe("63%");
+    });
+
+    it("image: a press on a zoom button never starts a pan, a press on the picture does", async () => {
+        await openImage();
+        await press(button("Zoom in"));
+        const down = async (target: HTMLElement): Promise<boolean> => {
+            const event = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 });
+            await act(async () => target.dispatchEvent(event));
+            return event.defaultPrevented;
+        };
+        expect(await down(rendered!.container.querySelector<HTMLElement>(".mj_MediaViewer_img")!)).toBe(true);
+        expect(await down(button("Zoom in"))).toBe(false);
+    });
+
+    it("image: a double click on the picture itself still toggles fit", async () => {
+        await openImage();
+        const img = rendered!.container.querySelector<HTMLImageElement>(".mj_MediaViewer_img")!;
+        await act(async () => img.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+        expect(percent()).toBe("100%");
+    });
+
+    it("pdf: + and −, from fit and with quick repeated clicks", async () => {
+        await openPdf();
+        expect(scale(".mj_MediaViewer_canvas")).toBe(1);
+        await press(button("Zoom in"));
+        await press(button("Zoom in"), 2);
+        expect(scale(".mj_MediaViewer_canvas")).toBeCloseTo(1.5625);
+        await press(button("Zoom out"));
+        expect(scale(".mj_MediaViewer_canvas")).toBeCloseTo(1.25);
+        await press(button("Zoom out"));
+        await press(button("Zoom out"), 2);
+        expect(scale(".mj_MediaViewer_canvas")).toBe(1);
+    });
+});

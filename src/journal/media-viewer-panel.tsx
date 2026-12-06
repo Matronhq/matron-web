@@ -61,6 +61,9 @@ function useZoomPan(registerZoom: (api: ZoomApi | null) => void): {
     onContentMeasured: (naturalWidth: number, renderedWidth: number) => void;
 } {
     const [state, setState] = useState<ZoomState>({ scale: 1, x: 0, y: 0 });
+    // The pointer handler needs the live scale synchronously; a setState updater may run later.
+    const stateRef = useRef(state);
+    stateRef.current = state;
     const stageRef = useRef<HTMLDivElement | null>(null);
     // natural px / fitted-on-screen px — used to place the "100%" anchor and the % readout.
     const geometry = useRef<{ actualScale: number; min: number; max: number }>({ actualScale: 2, min: 1, max: 8 });
@@ -117,15 +120,8 @@ function useZoomPan(registerZoom: (api: ZoomApi | null) => void): {
     const onPointerDown = useCallback((event: React.PointerEvent): void => {
         if (event.button !== 0) return;
         const start = { x: event.clientX, y: event.clientY };
-        const origin = { x: 0, y: 0 };
-        let dragging = false;
-        setState((s) => {
-            origin.x = s.x;
-            origin.y = s.y;
-            dragging = s.scale > 1.001;
-            return s;
-        });
-        if (!dragging) return;
+        const origin = { x: stateRef.current.x, y: stateRef.current.y };
+        if (stateRef.current.scale <= 1.001) return;
         event.preventDefault();
         const target = event.currentTarget;
         target.setPointerCapture?.(event.pointerId);
@@ -163,9 +159,38 @@ function useZoomPan(registerZoom: (api: ZoomApi | null) => void): {
     };
 }
 
+// The zoom controls sit inside the stage. Their presses and double clicks stay theirs: a press
+// must not start a pan (it would capture the pointer and swallow the click), and two quick clicks
+// on + or − must not also toggle fit.
+const keep = (event: React.SyntheticEvent): void => event.stopPropagation();
+
 function ZoomControls({ api, percent }: { api: ZoomApi; percent: number }): React.ReactElement {
+    // Touch taps must not wait for WebKit's double-tap recognition: a single stationary touch
+    // activates its button on release, and the compatibility click is cancelled. Mouse and
+    // keyboard use the buttons' onClick.
+    const start = useRef<[number, number] | null>(null);
     return (
-        <div className="mj_MediaViewer_zoom" role="group" aria-label="Zoom controls">
+        <div
+            className="mj_MediaViewer_zoom"
+            role="group"
+            aria-label="Zoom controls"
+            onPointerDown={keep}
+            onDoubleClick={keep}
+            onTouchStart={(e) => {
+                const t = e.touches[0];
+                start.current = e.touches.length === 1 ? [t.clientX, t.clientY] : null;
+            }}
+            onTouchEnd={(e) => {
+                const t = e.changedTouches[0];
+                const s = start.current;
+                const button = (e.target as Element).closest("button");
+                start.current = null;
+                if (!s || !button || e.touches.length || e.changedTouches.length !== 1 || !e.cancelable) return;
+                if (Math.hypot(t.clientX - s[0], t.clientY - s[1]) > 10) return;
+                e.preventDefault();
+                button.click();
+            }}
+        >
             <button type="button" className="mj_MediaViewer_zoomBtn" aria-label="Zoom out" onClick={api.zoomOut}>
                 <ZoomOutIcon aria-hidden />
             </button>
