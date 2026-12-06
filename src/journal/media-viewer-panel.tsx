@@ -34,6 +34,9 @@ import {
     useRenderableObjectUrl,
 } from "./media-viewer";
 
+const mediaMeta = (item: MediaItem): string =>
+    [mediaTypeLabel(item), formatMediaSize(item.size)].filter(Boolean).join(" · ");
+
 export interface ZoomApi {
     zoomIn: () => void;
     zoomOut: () => void;
@@ -240,7 +243,6 @@ function ImageBody({ client, item, registerZoom, announce }: BodyProps): React.R
     const { url, loading, error, expired, retry } = useRenderableObjectUrl(client, item);
     const [imgError, setImgError] = useState(false);
     const zoom = useZoomPan(registerZoom);
-    const imgRef = useRef<HTMLImageElement>(null);
 
     if (expired) return <ExpiredBody item={item} />;
     if (error || imgError) {
@@ -276,7 +278,6 @@ function ImageBody({ client, item, registerZoom, announce }: BodyProps): React.R
                 <div className="mj_MediaViewer_center mj_MediaViewer_note">Loading image…</div>
             ) : (
                 <img
-                    ref={imgRef}
                     className="mj_MediaViewer_img"
                     src={url}
                     alt={item.caption || item.filename || "Shared image"}
@@ -339,7 +340,6 @@ function AudioBody({ client, item }: BodyProps): React.ReactElement {
             </div>
         );
     }
-    const size = formatMediaSize(item.size);
     return (
         <div className="mj_MediaViewer_body mj_MediaViewer_center">
             <div className="mj_MediaViewer_downloadCard mj_MediaViewer_audioCard">
@@ -347,9 +347,7 @@ function AudioBody({ client, item }: BodyProps): React.ReactElement {
                 <span className="mj_MediaViewer_downloadName" title={item.filename}>
                     {item.filename || "Audio"}
                 </span>
-                <span className="mj_MediaViewer_downloadMeta">
-                    {[mediaTypeLabel(item), size].filter(Boolean).join(" · ")}
-                </span>
+                <span className="mj_MediaViewer_downloadMeta">{mediaMeta(item)}</span>
                 {!url || loading ? (
                     <span className="mj_MediaViewer_note">Loading audio…</span>
                 ) : (
@@ -389,7 +387,6 @@ function ExpiredBody({ item }: { item: MediaItem }): React.ReactElement {
 function DownloadBody({ client, item }: BodyProps): React.ReactElement {
     const { url, loading, error, expired } = useObjectUrl(client, item.mediaId);
     const KindIcon = item.fileKind === "pdf" ? PdfFileIcon : item.fileKind === "video" ? VideoFileIcon : FileIcon;
-    const size = formatMediaSize(item.size);
     if (expired) return <ExpiredBody item={item} />;
     return (
         <div className="mj_MediaViewer_body mj_MediaViewer_center">
@@ -398,9 +395,7 @@ function DownloadBody({ client, item }: BodyProps): React.ReactElement {
                 <span className="mj_MediaViewer_downloadName" title={item.filename}>
                     {item.filename || "Attachment"}
                 </span>
-                <span className="mj_MediaViewer_downloadMeta">
-                    {[mediaTypeLabel(item), size].filter(Boolean).join(" · ")}
-                </span>
+                <span className="mj_MediaViewer_downloadMeta">{mediaMeta(item)}</span>
                 <span className="mj_MediaViewer_downloadNote">No preview available for this type.</span>
                 {error ? (
                     <span className="mj_MediaViewer_error">{error}</span>
@@ -428,30 +423,16 @@ function PdfBody({ client, item, registerZoom, registerPage, announce }: BodyPro
 
     // Register page navigation so ←/→ walk PDF pages before moving between gallery items.
     useEffect(() => {
-        const api: PageApi = {
-            nextPage: () => {
-                let advanced = false;
-                setPage((current) => {
-                    if (current < numPages) {
-                        advanced = true;
-                        return current + 1;
-                    }
-                    return current;
-                });
-                return advanced;
-            },
-            prevPage: () => {
-                let advanced = false;
-                setPage((current) => {
-                    if (current > 1) {
-                        advanced = true;
-                        return current - 1;
-                    }
-                    return current;
-                });
-                return advanced;
-            },
+        // Step by `by` pages; false when already at the end, so the arrow moves between items.
+        const step = (by: number): boolean => {
+            let advanced = false;
+            setPage((current) => {
+                advanced = current + by >= 1 && current + by <= numPages;
+                return advanced ? current + by : current;
+            });
+            return advanced;
         };
+        const api: PageApi = { nextPage: () => step(1), prevPage: () => step(-1) };
         registerPage(api);
         return () => registerPage(null);
     }, [registerPage, numPages]);
@@ -536,16 +517,16 @@ function PdfBody({ client, item, registerZoom, registerPage, announce }: BodyPro
         <div className="mj_MediaViewer_body mj_MediaViewer_pdf">
             {numPages > 1 && (
                 <div className="mj_MediaViewer_pageRail" role="group" aria-label="PDF pages">
-                    {Array.from({ length: numPages }, (_unused, index) => index + 1).map((pageNumber) => (
+                    {Array.from({ length: numPages }, (_unused, index) => (
                         <button
-                            key={pageNumber}
+                            key={index}
                             type="button"
                             className="mj_MediaViewer_pageThumb"
-                            aria-label={`Page ${pageNumber}`}
-                            aria-current={pageNumber === page ? "true" : undefined}
-                            onClick={() => setPage(pageNumber)}
+                            aria-label={`Page ${index + 1}`}
+                            aria-current={index + 1 === page ? "true" : undefined}
+                            onClick={() => setPage(index + 1)}
                         >
-                            {pageNumber}
+                            {index + 1}
                         </button>
                     ))}
                 </div>
@@ -558,10 +539,9 @@ function PdfBody({ client, item, registerZoom, registerPage, announce }: BodyPro
                 onDoubleClick={zoom.onDoubleClick}
                 data-zoomed={zoom.zoomed ? "true" : undefined}
             >
-                {numPages === 0 && !urlLoading ? (
+                {urlLoading || numPages === 0 ? (
                     <div className="mj_MediaViewer_center mj_MediaViewer_note">Loading PDF…</div>
                 ) : null}
-                {urlLoading ? <div className="mj_MediaViewer_center mj_MediaViewer_note">Loading PDF…</div> : null}
                 <canvas ref={canvasRef} className="mj_MediaViewer_canvas" style={{ transform: zoom.transform }} />
                 <ZoomControls api={zoom.api} percent={zoom.percent} />
             </div>
@@ -754,38 +734,32 @@ export function MediaViewer({
                 if (focusable.length === 0) return;
                 const first = focusable[0];
                 const last = focusable[focusable.length - 1];
-                if (
-                    event.shiftKey &&
-                    (document.activeElement === first || !cardRef.current?.contains(document.activeElement))
-                ) {
+                const edge = event.shiftKey ? first : last;
+                if (document.activeElement === edge || !cardRef.current?.contains(document.activeElement)) {
                     event.preventDefault();
-                    last.focus();
-                } else if (
-                    !event.shiftKey &&
-                    (document.activeElement === last || !cardRef.current?.contains(document.activeElement))
-                ) {
-                    event.preventDefault();
-                    first.focus();
+                    (event.shiftKey ? last : first).focus();
                 }
                 return;
             }
-            if (event.key === "ArrowRight") {
+            const { key } = event;
+            if (key === "ArrowRight" || key === "ArrowLeft") {
+                const forward = key === "ArrowRight";
                 event.preventDefault();
-                if (pageApiRef.current?.nextPage()) return;
-                goTo(safeIndex + 1);
-            } else if (event.key === "ArrowLeft") {
+                if (forward ? pageApiRef.current?.nextPage() : pageApiRef.current?.prevPage()) return;
+                goTo(safeIndex + (forward ? 1 : -1));
+                return;
+            }
+            const zoomAction =
+                key === "+" || key === "="
+                    ? "zoomIn"
+                    : key === "-" || key === "_"
+                      ? "zoomOut"
+                      : key === "f" || key === "F"
+                        ? "toggleFit"
+                        : undefined;
+            if (zoomAction) {
                 event.preventDefault();
-                if (pageApiRef.current?.prevPage()) return;
-                goTo(safeIndex - 1);
-            } else if (event.key === "+" || event.key === "=") {
-                event.preventDefault();
-                zoomApiRef.current?.zoomIn();
-            } else if (event.key === "-" || event.key === "_") {
-                event.preventDefault();
-                zoomApiRef.current?.zoomOut();
-            } else if (event.key === "f" || event.key === "F") {
-                event.preventDefault();
-                zoomApiRef.current?.toggleFit();
+                zoomApiRef.current?.[zoomAction]();
             }
         };
         document.addEventListener("keydown", onKey);
@@ -795,8 +769,7 @@ export function MediaViewer({
     if (!item) return null;
 
     const label = item.caption || item.filename || "Media viewer";
-    const size = formatMediaSize(item.size);
-    const meta = [mediaTypeLabel(item), size].filter(Boolean).join(" · ");
+    const meta = mediaMeta(item);
 
     return (
         <div className="mj_MediaViewer_scrim" role="dialog" aria-modal="true" aria-label={label} onClick={onClose}>
