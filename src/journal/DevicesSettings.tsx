@@ -62,7 +62,10 @@ function describe(error: unknown): string {
 const is = (error: unknown, status: number): boolean => error instanceof JournalApiError && error.status === status;
 
 /** Keeps a late answer from touching a sheet that has closed. */
-function useMounted(): React.RefObject<boolean> {
+/** The shared copy of a bare error message for the settings sheets. */
+export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "Something went wrong.");
+
+export function useMounted(): React.RefObject<boolean> {
     const mounted = useRef(true);
     useEffect(() => {
         mounted.current = true;

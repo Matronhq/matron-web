@@ -27,13 +27,11 @@ import type { HeldSignIn, MatronJournalClient, TwoFactorChallenge } from "./clie
 import { AccountEmailRow } from "./AccountEmail";
 import { ChangePassword } from "./ChangePassword";
 import { copyText } from "./clipboard";
-import { DeviceSheet, QrCode } from "./DevicesSettings";
+import { DeviceSheet, messageOf, QrCode } from "./DevicesSettings";
 import type { TwoFactorSetup, TwoFactorStatus } from "./types";
 
 /** Fewer recovery codes than this left, and Settings suggests making a new set. */
 export const RECOVERY_CODES_LOW = 3;
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "Something went wrong.");
 
 /** Whether a failed code step has used up its ticket: the user must type their password again. */
 function ticketSpent(error: unknown): boolean {

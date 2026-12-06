@@ -199,6 +199,7 @@ import { SubtaskLine } from "./subtask-link";
 import { describeCommand, plainToolCards, subscribePlainToolCards } from "./step-phrases";
 import {
     buildMediaCorpus,
+    formatMediaSize,
     isRenderableInViewer,
     type MediaItem,
     mediaRenderKind,
@@ -468,13 +469,7 @@ export function formatDayDivider(timestamp: number, now: number = Date.now()): s
     return word ? `${word} · ${dateStr}` : dateStr;
 }
 
-export function formatBytes(value: unknown): string | undefined {
-    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-    if (value < 1000) return `${value} B`;
-    // Roll over once the KB figure rounds to 1000, so 999,600 reads "1.0 MB", not "1000 KB".
-    if (Math.round(value / 1000) < 1000) return `${Math.round(value / 1000)} KB`;
-    return `${(value / 1000 / 1000).toFixed(1)} MB`;
-}
+export const formatBytes = formatMediaSize;
 
 function LoginScreen({
     client,

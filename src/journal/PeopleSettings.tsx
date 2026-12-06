@@ -46,19 +46,8 @@ import {
     type InviteOpened,
 } from "./contacts";
 import { copyText } from "./clipboard";
-import { DeviceSheet, QrCode } from "./DevicesSettings";
+import { DeviceSheet, QrCode, useMounted } from "./DevicesSettings";
 import type { Session } from "./types";
-
-function useMounted(): React.RefObject<boolean> {
-    const mounted = useRef(true);
-    useEffect(() => {
-        mounted.current = true;
-        return () => {
-            mounted.current = false;
-        };
-    }, []);
-    return mounted;
-}
 
 const canShare = (): boolean => typeof navigator !== "undefined" && typeof navigator.share === "function";
 
