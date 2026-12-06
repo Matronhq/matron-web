@@ -183,13 +183,17 @@ function ZoomControls({ api, percent }: { api: ZoomApi; percent: number }): Reac
                 const t = e.touches[0];
                 start.current = e.touches.length === 1 ? [t.clientX, t.clientY] : null;
             }}
+            onTouchMove={(e) => {
+                // A touch that strays more than 10px is no longer a tap, even if it comes back.
+                const t = e.touches[0];
+                const s = start.current;
+                if (s && Math.hypot(t.clientX - s[0], t.clientY - s[1]) > 10) start.current = null;
+            }}
             onTouchEnd={(e) => {
-                const t = e.changedTouches[0];
                 const s = start.current;
                 const button = (e.target as Element).closest("button");
                 start.current = null;
                 if (!s || !button || e.touches.length || e.changedTouches.length !== 1 || !e.cancelable) return;
-                if (Math.hypot(t.clientX - s[0], t.clientY - s[1]) > 10) return;
                 e.preventDefault();
                 button.click();
             }}
