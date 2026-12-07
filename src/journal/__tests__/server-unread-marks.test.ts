@@ -112,6 +112,7 @@ type Internals = {
     connection?: unknown;
     refreshConversations(): Promise<void>;
     clearUnreadOverride(id: string, quiet?: boolean): boolean;
+    sessionGen: number;
 };
 
 const convo = (id: string): Conversation => ({ id, title: id, unread_count: 0, last_seq: 1 }) as Conversation;
@@ -287,8 +288,8 @@ describe("journal-synced marked unread in the client", () => {
 describe("no read marker for a chat marked unread", () => {
     afterEach(() => jest.useRealTimers());
 
-    function reading(): { c: MatronJournalClient; i: Internals; send: jest.Mock } {
-        const { c, i } = client([]);
+    function reading(marks: string[] = []): { c: MatronJournalClient; i: Internals; send: jest.Mock } {
+        const { c, i } = client(marks);
         const send = jest.fn(() => true);
         i.connection = { send };
         i.database = { markLocallyRead: jest.fn().mockResolvedValue(undefined) };
@@ -320,5 +321,114 @@ describe("no read marker for a chat marked unread", () => {
         i.scheduleRead("x", 7, 0);
         await jest.runAllTimersAsync();
         expect(readMarkers(send)).toEqual([{ op: "read_marker", convo_id: "x", up_to_seq: 7 }]);
+    });
+
+    it("Mark read's read is held again when another device marks the chat before it goes out", async () => {
+        jest.useFakeTimers();
+        const { c, i, send } = reading(["x"]);
+        i.state = { ...i.state, conversations: [{ ...convo("x"), unread_count: 1, last_seq: 7 }] };
+        c.markConversationRead("x");
+        await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "x", marked_unread: true }], at: 2 });
+        await jest.runAllTimersAsync();
+        expect(readMarkers(send)).toEqual([]);
+    });
+});
+
+describe("synced-set writes in edge cases", () => {
+    const pending = (): { promise: Promise<unknown>; release: () => void; fail: () => void } => {
+        let release!: () => void;
+        let fail!: () => void;
+        const promise = new Promise((resolve, reject) => {
+            release = () => resolve({ changes: [] });
+            fail = () => reject(new Error("nope"));
+        });
+        return { promise, release, fail };
+    };
+
+    it("a local mark after an unsaved journal change keeps that change", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { c, i } = client([]);
+        const write = jest.spyOn(unreadStore, "write").mockImplementationOnce(() => {
+            throw new Error("quota");
+        });
+        await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "a", marked_unread: true }], at: 2 });
+        write.mockRestore();
+        expect(readSince("unread_marks", SESSION)).toBe(1);
+        c.markConversationUnread("b");
+        expect([...unreadStore.read(SESSION).ids].sort()).toEqual(["a", "b"]);
+    });
+
+    it("a refused write follows the latest choice's policy: a quiet clear stays cleared", async () => {
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        const first = pending();
+        i.api.setSynced.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error("offline"));
+        c.markConversationUnread("x");
+        i.clearUnreadOverride("x", true);
+        first.release();
+        await flush();
+        expect(i.api.setSynced).toHaveBeenLastCalledWith("unread_marks", ["x"], false);
+        expect(marked(i)).toEqual([]);
+        expect(i.state.controlError).toBeUndefined();
+    });
+
+    it("a refused write follows the latest choice's policy: an explicit mark is put back", async () => {
+        const { c, i } = client(["x"]);
+        i.onJournal.unread_marks = true;
+        const first = pending();
+        i.api.setSynced.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error("nope"));
+        i.clearUnreadOverride("x", true);
+        c.markConversationUnread("x");
+        first.release();
+        await flush();
+        expect(marked(i)).toEqual([]);
+        expect(i.state.controlError).toBe("Couldn't mark unread: nope");
+    });
+
+    it("after signing in again, a choice goes out through the new session even while an old write is in flight", async () => {
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        const old = pending();
+        const oldApi = i.api;
+        oldApi.setSynced.mockReturnValueOnce(old.promise);
+        c.markConversationUnread("x");
+        i.sessionGen += 1;
+        i.api = { setSynced: jest.fn().mockResolvedValue({ changes: [] }) };
+        i.state = { ...i.state, session: { ...SESSION } };
+        c.markConversationRead("x");
+        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["x"], false);
+        old.fail();
+        await flush();
+        expect(oldApi.setSynced).toHaveBeenCalledTimes(1);
+        expect(marked(i)).toEqual([]);
+    });
+
+    it("first sync: an unreadable local set is left alone and the cursor stays unset", async () => {
+        const { i } = client(["local"]);
+        const read = jest.spyOn(unreadStore, "read").mockReturnValueOnce({ ids: new Set(), ok: false });
+        await i.applyHelloSynced("unread_marks", hello({ changes: [{ convo_id: "r", marked_unread: true }], at: 3 }));
+        read.mockRestore();
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+        expect(i.api.setSynced).not.toHaveBeenCalled();
+        expect([...unreadStore.read(SESSION).ids]).toEqual(["local"]);
+    });
+
+    it("first sync: a mark cleared while the carry-over runs is not sent back", async () => {
+        const ids = Array.from({ length: 501 }, (_, n) => `c${n}`);
+        const { i } = client(ids);
+        const first = pending();
+        i.api.setSynced.mockReturnValueOnce(first.promise);
+        const sync = i.applyHelloSynced("unread_marks", hello({ changes: [], at: 4 }));
+        await flush();
+        i.clearUnreadOverride("c500", true);
+        first.release();
+        await sync;
+        await flush();
+        const calls = i.api.setSynced.mock.calls;
+        expect(calls.map(([, batch, on]) => [batch.length, on])).toEqual([
+            [500, true],
+            [1, false],
+        ]);
+        expect(readSince("unread_marks", SESSION)).toBe(4);
     });
 });

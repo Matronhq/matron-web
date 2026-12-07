@@ -749,6 +749,8 @@ export class MatronJournalClient {
     // last chose, and whether a POST is in flight. One POST at a time, always for the latest choice.
     private syncWanted = new Map<string, boolean>();
     private syncSending = new Set<string>();
+    // Keys whose latest choice is a quiet clear (opening a chat): not put back when refused.
+    private syncQuiet = new Set<string>();
     // Coordinator consent switch: bumped by every write, so a GET sent before one is dropped and
     // only the latest write's answer moves the switch; the journal's last known value (where a
     // failed write puts the switch back); and the write chain that keeps PUTs in tap order.
@@ -1692,8 +1694,9 @@ export class MatronJournalClient {
         const conversation = this.state.conversations.find((candidate) => candidate.id === conversationId);
         if (!conversation) return true;
         const cleared = this.clearUnreadOverride(conversationId);
-        // Mark read is sent even when the mark could not be cleared here.
-        if (conversation.unread_count > 0) this.scheduleRead(conversationId, conversation.last_seq, 0, true);
+        // Mark read is sent even when the mark could not be cleared here; once it was cleared, a mark
+        // from another device before the read goes out holds the read again.
+        if (conversation.unread_count > 0) this.scheduleRead(conversationId, conversation.last_seq, 0, !cleared);
         return cleared;
     }
 
@@ -5771,8 +5774,12 @@ export class MatronJournalClient {
      * write (the clear on opening a chat), which is left as is without an error.
      */
     private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean, quiet?: boolean): Promise<void> {
-        const key = name + conversationId;
+        // Keyed per session too, so a write still in flight from before a sign-in never carries this
+        // session's choices.
+        const key = this.sessionGen + name + conversationId;
         this.syncWanted.set(key, on);
+        if (quiet) this.syncQuiet.add(key);
+        else this.syncQuiet.delete(key);
         if (this.syncSending.has(key)) return;
         const api = this.api;
         const session = this.state.session;
@@ -5789,7 +5796,7 @@ export class MatronJournalClient {
                     if (this.api !== api || this.state.session !== session) return;
                     if (this.syncWanted.get(key) !== want) continue;
                     this.syncWanted.delete(key);
-                    if (quiet) return;
+                    if (this.syncQuiet.delete(key)) return;
                     this.writeSyncedIds(
                         name,
                         applyIdChanges(this.state[SYNCED[name][1]], [{ convo_id: conversationId, on: !want }]),
@@ -5803,6 +5810,7 @@ export class MatronJournalClient {
             this.syncWanted.delete(key);
         } finally {
             this.syncSending.delete(key);
+            this.syncQuiet.delete(key);
         }
     }
 
@@ -5829,10 +5837,16 @@ export class MatronJournalClient {
         const local = SYNCED[name][0].read(session);
         // A marked-unread row the journal has cleared (marked and read elsewhere) is not imported.
         const known = name === "archive" ? onJournal : new Set(delta.changes.map((change) => change.convo_id));
-        const toImport = local.ok ? [...local.ids].filter((id) => !known.has(id)) : [];
+        // An unreadable local set is not replaced: the carry-over waits for the next connect.
+        if (!local.ok) return;
+        const toImport = [...local.ids].filter((id) => !known.has(id));
         if (!this.writeSyncedIds(name, new Set([...onJournal, ...toImport]))) return;
         try {
-            for (const batch of idBatches(toImport)) await api.setSynced(name, batch, true);
+            for (const batch of idBatches(toImport)) {
+                // An id taken out of the set meanwhile (unarchived, read) is not sent back.
+                const still = batch.filter((id) => this.state[SYNCED[name][1]].has(id));
+                if (still.length) await api.setSynced(name, still, true);
+            }
         } catch {
             return;
         }
@@ -5903,7 +5917,8 @@ export class MatronJournalClient {
             });
             return false;
         }
-        const next = new Set(current.ids);
+        // After a failed save the shown set holds journal changes the saved one lacks: build on it.
+        const next = new Set(this.storeWritable[storeName] ? current.ids : this.state[stateKey]);
         if (on) next.add(id);
         else next.delete(id);
         try {
