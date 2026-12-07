@@ -62,6 +62,10 @@ import {
 } from "./pins";
 import { isAgentRoomTitle, isStartCommand, NEW_CONVERSATION_STALE_MS, startedSessionIntents } from "./needs-you";
 import { SeenTracker } from "./seen-tracker";
+// Re-exported for the conversation list so the bundler inlines these modules here.
+export { observeSeenRows } from "./seen-tracker";
+export { effectiveUnread };
+export { isAgentRoomTitle, needsYouByConversation, projectsNeedsYou } from "./needs-you";
 import {
     type IdDelta,
     type SyncedSetName,

@@ -57,12 +57,16 @@ import {
     PREFERENCES_UNAVAILABLE_ERROR,
     type TwoFactorChallenge,
     workerKind,
+    observeSeenRows,
+    isAgentRoomTitle,
+    needsYouByConversation,
+    projectsNeedsYou,
+    effectiveUnread,
 } from "./client";
 import { copyText } from "./clipboard";
 import { type DraftStore, makeDraftStore } from "./composer-drafts";
 import { isImeComposing, isSendKey, useAutoGrow } from "./composer-input";
 import { SentMessageHistory } from "./sent-history";
-import { effectiveUnread } from "./conversation-flags";
 import { chipHeadline, chipLabel, isEarlierLink, linkLine, missionSections } from "./conversation-missions";
 import { type RowContextMenu, useRowContextMenu } from "./context-menu";
 import {
@@ -151,7 +155,6 @@ import {
     PromptGlyph,
 } from "./icons";
 import { NAV_RAIL_WIDTH, NavRail, type NavKey } from "./NavRail";
-import { isAgentRoomTitle, needsYouByConversation, projectsNeedsYou } from "./needs-you";
 import {
     formatFullTime,
     formatMessageTime,
@@ -166,7 +169,6 @@ import { useDismissablePopover } from "./use-dismissable-popover";
 import { useFocusTrap } from "./use-focus-trap";
 import { displayTitle, TaggedTitle } from "./SessionTag";
 import { groupByDay } from "./sidebar-groups";
-import { observeSeenRows } from "./seen-tracker";
 import { preloadDeferredUi } from "./lazy";
 import { createLongPressController, type LongPressController } from "./longPress";
 import { MarkdownBody, markdownToPlainText } from "./markdown";
