@@ -64,7 +64,8 @@ import { isAgentRoomTitle, isStartCommand, NEW_CONVERSATION_STALE_MS, startedSes
 import { SeenTracker } from "./seen-tracker";
 // Re-exported for the conversation list so the bundler inlines these modules here.
 export { observeSeenRows } from "./seen-tracker";
-export { effectiveUnread };
+export { effectiveUnread, watchTabFocus };
+export { isTabFocused, isTabVisible } from "./viewing";
 export { isAgentRoomTitle, needsYouByConversation, projectsNeedsYou } from "./needs-you";
 import {
     type IdDelta,

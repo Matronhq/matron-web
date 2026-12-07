@@ -34,10 +34,15 @@ Please see LICENSE files in the repository root for full details.
 import { JournalApi, JournalApiError } from "./api";
 import { notificationTag, parseConvoHash } from "./push-shared";
 import { WebPushRegistrar } from "./web-push";
-import { isTabFocused, isTabVisible, watchTabFocus } from "./viewing";
 
-import type { LiveListener, MatronJournalClient } from "./client";
-import { effectiveUnread } from "./conversation-flags";
+import {
+    effectiveUnread,
+    isTabFocused,
+    isTabVisible,
+    type LiveListener,
+    type MatronJournalClient,
+    watchTabFocus,
+} from "./client";
 import { isJoinedRoom } from "./conversation-rooms";
 import { displayTitle } from "./SessionTag";
 import {
