@@ -174,4 +174,14 @@ describe("unread counts from marked-unread changes", () => {
         await i.handleFrame(agentText(10));
         expect(x().unread_count).toBe(1);
     });
+
+    it("history fetched ahead of the replay does not count before its rows are applied", async () => {
+        const { i, x } = await markedChat();
+        i.onJournal.unread_marks = true;
+        await i.database!.putHistory([agentText(6), agentText(7)]);
+        await i.handleFrame(agentText(6));
+        expect(x().unread_count).toBe(1);
+        await i.handleFrame(agentText(7));
+        expect(x().unread_count).toBe(2);
+    });
 });

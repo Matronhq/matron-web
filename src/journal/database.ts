@@ -126,13 +126,20 @@ function counted(event: JournalEvent): boolean {
     return !event.sender.startsWith("user:") && !isSilentEvent(event);
 }
 
-/** How many stored messages of a conversation after `seq` count as unread. */
-async function unreadAfter(eventStore: IDBObjectStore, conversationId: string, seq: number): Promise<number> {
+/**
+ * How many stored messages of the event's conversation, after `seq` and up to the event, count as
+ * unread. History fetched ahead of the replay is left out: those rows count when they are applied.
+ */
+async function unreadAfter(eventStore: IDBObjectStore, event: JournalEvent, seq: number): Promise<number> {
     const storedEvents = (await requestResult(
-        eventStore.index("byConversation").getAll(conversationId),
+        eventStore.index("byConversation").getAll(event.convo_id),
     )) as JournalEvent[];
     return storedEvents.filter(
-        (candidate) => candidate.seq > seq && MESSAGE_EVENT_TYPES.has(candidate.type) && counted(candidate),
+        (candidate) =>
+            candidate.seq > seq &&
+            candidate.seq <= event.seq &&
+            MESSAGE_EVENT_TYPES.has(candidate.type) &&
+            counted(candidate),
     ).length;
 }
 
@@ -193,7 +200,7 @@ async function applyEventToConversation(
                 conversation.unread_count === 1 &&
                 !conversation.parent_convo_id &&
                 marked?.(event.convo_id) &&
-                (await unreadAfter(eventStore, event.convo_id, conversation.read_up_to_seq)) === 1
+                (await unreadAfter(eventStore, event, conversation.read_up_to_seq)) === 1
             )
         ) {
             conversation.unread_count += 1;
@@ -201,7 +208,7 @@ async function applyEventToConversation(
     } else if (event.type === "read_marker") {
         const upToSeq = typeof event.payload.up_to_seq === "number" ? event.payload.up_to_seq : 0;
         conversation.read_up_to_seq = Math.max(conversation.read_up_to_seq, upToSeq);
-        const unread = await unreadAfter(eventStore, event.convo_id, upToSeq);
+        const unread = await unreadAfter(eventStore, event, upToSeq);
         // As on the journal: a bridge's read marker leaves a synced mark, which counts as 1 in a
         // top-level chat with nothing unread. The user's own read marker clears the mark.
         const keepsMark =
