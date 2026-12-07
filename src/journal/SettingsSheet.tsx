@@ -503,7 +503,7 @@ function CoordinatorSettings({
                 )}
                 {enabled !== undefined && autoSpawns !== undefined && (
                     <div className="mj_SettingsSheet_row mj_SettingsSheet_switchRow">
-                        <span id="mj-settings-auto-spawns">Auto-approve spawns I ask for</span>
+                        <span id="mj-settings-auto-spawns">Auto-approve spawns and chat invites I ask for</span>
                         <button
                             type="button"
                             role="switch"
