@@ -565,8 +565,11 @@ export class JournalDatabase {
         const store = transaction.objectStore("conversations");
         const conversation = (await requestResult(store.get(conversationId))) as Conversation | undefined;
         if (conversation) {
+            // A synced mark's lone count, with no read point known yet (a snapshot sends none), is
+            // taken as the mark's own, as when a snapshot is installed with the mark known.
+            const lone = !conversation.read_up_to_seq && unreadCount === 1 && this.marked?.(conversationId);
             conversation.unread_count = unreadCount;
-            conversation.read_up_to_seq = Math.max(conversation.read_up_to_seq, upToSeq);
+            conversation.read_up_to_seq = Math.max(lone ? conversation.last_seq : conversation.read_up_to_seq, upToSeq);
             store.put(conversation);
         }
         await transactionDone(transaction);

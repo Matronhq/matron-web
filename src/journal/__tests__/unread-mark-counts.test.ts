@@ -211,4 +211,21 @@ describe("unread counts from marked-unread changes", () => {
         await done;
         expect(x().unread_count).toBe(1);
     });
+
+    it("on first sign-in, a hello's lone count for a mark is taken as the mark's own", async () => {
+        const { i, x } = await markedChat();
+        i.state = { ...i.state, unreadOverrideIds: new Set() };
+        localStorage.clear();
+        await i.database!.replaceWithSnapshot({
+            seq: 5,
+            conversations: [{ id: "x", title: "x", last_seq: 5, unread_count: 1, created_at: 1 } as Conversation],
+        });
+        await i.database!.putHistory([agentText(3)]);
+        await i.applyHelloSynced("unread_marks", {
+            seq: 5,
+            unread_marks: { changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }], at: 4 },
+        } as unknown as JournalControlFrame);
+        await i.handleFrame(agentText(6));
+        expect(x().unread_count).toBe(1);
+    });
 });
