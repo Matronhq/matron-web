@@ -1422,7 +1422,7 @@ export class MatronJournalClient {
         // after the fact must not arm a watchdog that only an incoming frame can clear, or an
         // idle session reports "not syncing" as an error.
         if (opts?.fromRpcCreate) this.armRpcCreateWatchdog(conversationId);
-        if (opts?.clearUnread ?? true) this.clearUnreadOverride(conversationId);
+        if (opts?.clearUnread ?? true) this.clearUnreadOverride(conversationId, true);
         // Opening a conversation, by any route, ends its "New" marker.
         this.clearNewMark(conversationId);
         storeSelectedConversation(this.state.session, conversationId);
@@ -1692,7 +1692,8 @@ export class MatronJournalClient {
         const conversation = this.state.conversations.find((candidate) => candidate.id === conversationId);
         if (!conversation) return true;
         const cleared = this.clearUnreadOverride(conversationId);
-        if (conversation.unread_count > 0) this.scheduleRead(conversationId, conversation.last_seq, 0);
+        // Mark read is sent even when the mark could not be cleared here.
+        if (conversation.unread_count > 0) this.scheduleRead(conversationId, conversation.last_seq, 0, true);
         return cleared;
     }
 
@@ -5756,19 +5757,20 @@ export class MatronJournalClient {
 
     /** A tap that adds `id` to or removes it from a synced set: saved here, then sent to a journal
      *  that syncs the set. Returns whether it was saved. */
-    private setSynced(name: SyncedSetName, id: string, on: boolean): boolean {
+    private setSynced(name: SyncedSetName, id: string, on: boolean, quiet?: boolean): boolean {
         const [store, stateKey] = SYNCED[name];
         const saved = this.setFlag(store, stateKey, id, on);
-        if (saved && this.onJournal[name]) void this.sendSynced(name, id, on);
+        if (saved && this.onJournal[name]) void this.sendSynced(name, id, on, quiet);
         return saved;
     }
 
     /**
      * POST /archive or /unread-marks for a tap. Writes for one conversation go one at a time and
      * always carry the latest choice, so the journal ends where the user did. A refusal puts the row
-     * back only while that refused state is still the user's latest choice.
+     * back only while that refused state is still the user's latest choice, and not for a `quiet`
+     * write (the clear on opening a chat), which is left as is without an error.
      */
-    private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean): Promise<void> {
+    private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean, quiet?: boolean): Promise<void> {
         const key = name + conversationId;
         this.syncWanted.set(key, on);
         if (this.syncSending.has(key)) return;
@@ -5787,6 +5789,7 @@ export class MatronJournalClient {
                     if (this.api !== api || this.state.session !== session) return;
                     if (this.syncWanted.get(key) !== want) continue;
                     this.syncWanted.delete(key);
+                    if (quiet) return;
                     this.writeSyncedIds(
                         name,
                         applyIdChanges(this.state[SYNCED[name][1]], [{ convo_id: conversationId, on: !want }]),
@@ -5824,7 +5827,9 @@ export class MatronJournalClient {
         }
         const onJournal = applyIdChanges(new Set<string>(), delta.changes);
         const local = SYNCED[name][0].read(session);
-        const toImport = local.ok ? [...local.ids].filter((id) => !onJournal.has(id)) : [];
+        // A marked-unread row the journal has cleared (marked and read elsewhere) is not imported.
+        const known = name === "archive" ? onJournal : new Set(delta.changes.map((change) => change.convo_id));
+        const toImport = local.ok ? [...local.ids].filter((id) => !known.has(id)) : [];
         if (!this.writeSyncedIds(name, new Set([...onJournal, ...toImport]))) return;
         try {
             for (const batch of idBatches(toImport)) await api.setSynced(name, batch, true);
@@ -5921,11 +5926,11 @@ export class MatronJournalClient {
         return true;
     }
 
-    private clearUnreadOverride(id: string): boolean {
+    private clearUnreadOverride(id: string, quiet?: boolean): boolean {
         // The in-memory no-op shortcut is only safe after the unread store has hydrated successfully.
         // Otherwise a stale-empty mirror may mask a persisted override, so re-read before deleting.
         if (this.api && this.storeHydrated.unread && !this.state.unreadOverrideIds.has(id)) return true;
-        return this.setSynced("unread_marks", id, false);
+        return this.setSynced("unread_marks", id, false, quiet);
     }
 
     private agentRpc(agentDeviceId: number, method: string, params: unknown): Promise<RpcReply> {
@@ -6752,20 +6757,24 @@ export class MatronJournalClient {
         }, 250);
     }
 
-    private scheduleRead(conversationId: string, upToSeq: number, delay = 400): void {
+    private scheduleRead(conversationId: string, upToSeq: number, delay = 400, evenIfMarked?: boolean): void {
         const previous = this.readHighWater.get(conversationId) ?? 0;
         this.readHighWater.set(conversationId, Math.max(previous, upToSeq));
         const currentTimer = this.readTimers.get(conversationId);
         window.clearTimeout(currentTimer);
         this.readTimers.set(
             conversationId,
-            window.setTimeout(() => void this.flushRead(conversationId), delay),
+            window.setTimeout(() => void this.flushRead(conversationId, evenIfMarked), delay),
         );
     }
 
-    private async flushRead(conversationId: string): Promise<void> {
+    private async flushRead(conversationId: string, evenIfMarked?: boolean): Promise<void> {
         this.readTimers.delete(conversationId);
         if (!this.database) return;
+        // No read marker for a chat marked unread: the journal would clear the mark. Opening it
+        // again clears the mark first, and reads resume.
+        if (!evenIfMarked && this.state.unreadOverrideIds.has(conversationId))
+            this.readHighWater.delete(conversationId);
         const upToSeq = this.readHighWater.get(conversationId);
         if (upToSeq === undefined) return;
         const sent =

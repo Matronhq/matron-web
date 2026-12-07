@@ -106,6 +106,12 @@ type Internals = {
     onJournal: { archive: boolean; unread_marks: boolean };
     applyHelloSynced(name: "archive" | "unread_marks", hello: JournalControlFrame): Promise<void>;
     handleFrame(frame: ServerFrame): Promise<void>;
+    scheduleRead(conversationId: string, upToSeq: number, delay?: number): void;
+    readHighWater: Map<string, number>;
+    database?: unknown;
+    connection?: unknown;
+    refreshConversations(): Promise<void>;
+    clearUnreadOverride(id: string, quiet?: boolean): boolean;
 };
 
 const convo = (id: string): Conversation => ({ id, title: id, unread_count: 0, last_seq: 1 }) as Conversation;
@@ -240,5 +246,79 @@ describe("journal-synced marked unread in the client", () => {
         expect(i.onJournal).toEqual({ archive: true, unread_marks: false });
         expect(readSince("archive", SESSION)).toBe(4);
         expect(readSince("unread_marks", SESSION)).toBeUndefined();
+    });
+
+    it("an implicit clear (opening the chat) that the journal refuses stays cleared, without an error", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { i } = client(["x"]);
+        i.onJournal.unread_marks = true;
+        i.api.setSynced.mockRejectedValueOnce(new Error("offline"));
+        // selectConversation clears the mark this way.
+        i.clearUnreadOverride("x", true);
+        await flush();
+        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["x"], false);
+        expect(marked(i)).toEqual([]);
+        expect(i.state.controlError).toBeUndefined();
+    });
+
+    it("an explicit Mark read that the journal refuses is put back with an error", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { c, i } = client(["x"]);
+        i.onJournal.unread_marks = true;
+        i.api.setSynced.mockRejectedValueOnce(new Error("nope"));
+        c.markConversationRead("x");
+        await flush();
+        expect(marked(i)).toEqual(["x"]);
+        expect(i.state.controlError).toBe("Couldn't mark read: nope");
+    });
+
+    it("first sync: a mark the journal has cleared is not carried over", async () => {
+        const { i } = client(["cleared", "local"]);
+        await i.applyHelloSynced(
+            "unread_marks",
+            hello({ changes: [{ convo_id: "cleared", marked_unread: false }], at: 6 }),
+        );
+        expect(marked(i)).toEqual(["local"]);
+        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["local"], true);
+        expect(i.api.setSynced).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("no read marker for a chat marked unread", () => {
+    afterEach(() => jest.useRealTimers());
+
+    function reading(): { c: MatronJournalClient; i: Internals; send: jest.Mock } {
+        const { c, i } = client([]);
+        const send = jest.fn(() => true);
+        i.connection = { send };
+        i.database = { markLocallyRead: jest.fn().mockResolvedValue(undefined) };
+        i.refreshConversations = jest.fn().mockResolvedValue(undefined);
+        i.state = { ...i.state, selectedConversationId: "x" };
+        return { c, i, send };
+    }
+    const readMarkers = (send: jest.Mock): unknown[] =>
+        send.mock.calls.map(([op]) => op).filter((op) => op.op === "read_marker");
+
+    it("Mark unread inside the read timer's window drops the pending read", async () => {
+        jest.useFakeTimers();
+        const { c, i, send } = reading();
+        i.scheduleRead("x", 5);
+        c.markConversationUnread("x");
+        await jest.runAllTimersAsync();
+        expect(readMarkers(send)).toEqual([]);
+        expect(i.readHighWater.has("x")).toBe(false);
+    });
+
+    it("a new message in the open, marked chat sends no read marker; opening it again resumes reads", async () => {
+        jest.useFakeTimers();
+        const { c, i, send } = reading();
+        c.markConversationUnread("x");
+        i.scheduleRead("x", 6);
+        await jest.runAllTimersAsync();
+        expect(readMarkers(send)).toEqual([]);
+        c.markConversationRead("x");
+        i.scheduleRead("x", 7, 0);
+        await jest.runAllTimersAsync();
+        expect(readMarkers(send)).toEqual([{ op: "read_marker", convo_id: "x", up_to_seq: 7 }]);
     });
 });
