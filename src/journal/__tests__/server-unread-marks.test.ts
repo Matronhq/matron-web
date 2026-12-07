@@ -1,0 +1,244 @@
+/*
+Copyright 2026 Matron Contributors.
+
+SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
+Please see LICENSE files in the repository root for full details.
+*/
+
+import { TextEncoder as NodeTextEncoder } from "node:util";
+
+import { MatronJournalClient, unreadStore } from "../client";
+import { JournalConnection } from "../connection";
+import { parseIdDelta, readSince, writeSince } from "../server-archive";
+import type { ClientState, Conversation, JournalControlFrame, ServerFrame, Session } from "../types";
+
+const SESSION: Session = {
+    serverUrl: "https://journal.example",
+    token: "t",
+    deviceId: 1,
+    userId: 2,
+    username: "alice",
+};
+
+beforeAll(() => {
+    Object.defineProperty(globalThis, "TextEncoder", { value: NodeTextEncoder, configurable: true });
+});
+beforeEach(() => localStorage.clear());
+
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("marked-unread deltas", () => {
+    it("parses marked_unread changes and keeps the cursor apart from the archive's", () => {
+        expect(
+            parseIdDelta({
+                changes: [
+                    { convo_id: "a", marked_unread: true },
+                    { convo_id: "b", marked_unread: false },
+                    { convo_id: "c", marked_unread: "yes" },
+                    { convo_id: "", marked_unread: true },
+                ],
+                at: 7,
+            }),
+        ).toEqual({
+            changes: [
+                { convo_id: "a", on: true },
+                { convo_id: "b", on: false },
+            ],
+            at: 7,
+        });
+        writeSince("unread_marks", SESSION, 3);
+        expect(readSince("unread_marks", SESSION)).toBe(3);
+        expect(readSince("archive", SESSION)).toBeUndefined();
+    });
+});
+
+describe("hello asks for marked-unread changes", () => {
+    class FakeSocket {
+        public static OPEN = 1;
+        public static last?: FakeSocket;
+        public readyState = 0;
+        public sent: Record<string, unknown>[] = [];
+        public onopen?: () => void;
+        public constructor() {
+            FakeSocket.last = this;
+        }
+        public send(data: string): void {
+            this.sent.push(JSON.parse(data));
+        }
+        public close(): void {}
+    }
+
+    it("sends each set's cursor as `<name>_since`", async () => {
+        const saved = globalThis.WebSocket;
+        (globalThis as { WebSocket: unknown }).WebSocket = FakeSocket;
+        try {
+            const connection = new JournalConnection(SESSION.serverUrl, SESSION.token, {
+                cursor: jest.fn().mockResolvedValue(4),
+                helloSince: () => ({ archive_since: 0, unread_marks_since: 12 }),
+                onFrame: jest.fn(),
+                onReady: jest.fn(),
+                onSnapshotRequired: jest.fn(),
+                onRevoked: jest.fn(),
+                onState: jest.fn(),
+            });
+            connection.start();
+            const socket = FakeSocket.last!;
+            socket.readyState = FakeSocket.OPEN;
+            socket.onopen?.();
+            await flush();
+            expect(socket.sent[0]).toMatchObject({
+                op: "hello",
+                token: "t",
+                cursor: 4,
+                archive_since: 0,
+                unread_marks_since: 12,
+            });
+            connection.stop();
+        } finally {
+            (globalThis as { WebSocket: unknown }).WebSocket = saved;
+        }
+    });
+});
+
+type Internals = {
+    state: ClientState;
+    api: { setSynced: jest.Mock };
+    onJournal: { archive: boolean; unread_marks: boolean };
+    applyHelloSynced(name: "archive" | "unread_marks", hello: JournalControlFrame): Promise<void>;
+    handleFrame(frame: ServerFrame): Promise<void>;
+};
+
+const convo = (id: string): Conversation => ({ id, title: id, unread_count: 0, last_seq: 1 }) as Conversation;
+
+function client(marked: string[] = []): { c: MatronJournalClient; i: Internals } {
+    const c = new MatronJournalClient();
+    const i = c as unknown as Internals;
+    unreadStore.write(SESSION, new Set(marked));
+    i.state = {
+        ...c.getSnapshot(),
+        phase: "signed-in",
+        session: SESSION,
+        conversations: [convo("a"), convo("b"), convo("x")],
+        unreadOverrideIds: new Set(marked),
+    };
+    i.api = { setSynced: jest.fn().mockResolvedValue({ changes: [] }) };
+    return { c, i };
+}
+
+const hello = (unreadMarks: unknown): JournalControlFrame => ({
+    kind: "control",
+    op: "hello_ok",
+    unread_marks: unreadMarks,
+});
+const marked = (i: Internals): string[] => [...i.state.unreadOverrideIds].sort();
+
+describe("journal-synced marked unread in the client", () => {
+    it("first sync: adopts the journal's marks, carries local-only marks over once, then stores the cursor", async () => {
+        const { i } = client(["local", "both"]);
+        await i.applyHelloSynced(
+            "unread_marks",
+            hello({
+                changes: [
+                    { convo_id: "both", marked_unread: true },
+                    { convo_id: "remote", marked_unread: true },
+                ],
+                at: 5,
+            }),
+        );
+        expect(marked(i)).toEqual(["both", "local", "remote"]);
+        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["local"], true);
+        expect(readSince("unread_marks", SESSION)).toBe(5);
+        expect([...unreadStore.read(SESSION).ids].sort()).toEqual(["both", "local", "remote"]);
+    });
+
+    it("first sync: a failed carry-over leaves the cursor unset, so it is tried again", async () => {
+        const { i } = client(["local"]);
+        i.api.setSynced.mockRejectedValue(new Error("offline"));
+        await i.applyHelloSynced("unread_marks", hello({ changes: [], at: 0 }));
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+        expect(marked(i)).toEqual(["local"]);
+    });
+
+    it("hello_ok changes and live frames apply and advance the cursor, without writing back", async () => {
+        writeSince("unread_marks", SESSION, 10);
+        const { i } = client(["a"]);
+        await i.applyHelloSynced(
+            "unread_marks",
+            hello({
+                changes: [
+                    { convo_id: "a", marked_unread: false },
+                    { convo_id: "b", marked_unread: true },
+                ],
+                at: 20,
+            }),
+        );
+        expect(marked(i)).toEqual(["b"]);
+        expect(readSince("unread_marks", SESSION)).toBe(20);
+        await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "b", marked_unread: false }], at: 30 });
+        expect(marked(i)).toEqual([]);
+        expect(readSince("unread_marks", SESSION)).toBe(30);
+        expect(unreadStore.read(SESSION).ids.size).toBe(0);
+        expect(i.api.setSynced).not.toHaveBeenCalled();
+    });
+
+    it("a mark from another device leaves the open chat open", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { i } = client([]);
+        i.state = { ...i.state, selectedConversationId: "a" };
+        await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "a", marked_unread: true }], at: 2 });
+        expect(marked(i)).toEqual(["a"]);
+        expect(i.state.selectedConversationId).toBe("a");
+    });
+
+    it("Mark unread and Mark read are sent to a syncing journal", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        c.markConversationUnread("x");
+        expect(marked(i)).toEqual(["x"]);
+        expect(i.api.setSynced).toHaveBeenLastCalledWith("unread_marks", ["x"], true);
+        await flush();
+        c.markConversationRead("x");
+        expect(marked(i)).toEqual([]);
+        expect(i.api.setSynced).toHaveBeenLastCalledWith("unread_marks", ["x"], false);
+        await flush();
+        // Reading a chat that was not marked sends nothing.
+        c.markConversationRead("a");
+        expect(i.api.setSynced).toHaveBeenCalledTimes(2);
+    });
+
+    it("a refused mark is put back with an error", async () => {
+        writeSince("unread_marks", SESSION, 1);
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        i.api.setSynced.mockRejectedValueOnce(new Error("nope"));
+        c.markConversationUnread("x");
+        await flush();
+        expect(marked(i)).toEqual([]);
+        expect(unreadStore.read(SESSION).ids.size).toBe(0);
+        expect(i.state.controlError).toBe("Couldn't mark unread: nope");
+    });
+
+    it("an older journal (no unread_marks in hello_ok) keeps marks on this device only", async () => {
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        await i.applyHelloSynced("unread_marks", hello(undefined));
+        expect(i.onJournal.unread_marks).toBe(false);
+        c.markConversationUnread("x");
+        expect(marked(i)).toEqual(["x"]);
+        expect(unreadStore.read(SESSION).ids.has("x")).toBe(true);
+        c.markConversationRead("x");
+        expect(marked(i)).toEqual([]);
+        expect(i.api.setSynced).not.toHaveBeenCalled();
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+    });
+
+    it("the archive and marked unread sync independently", async () => {
+        const { i } = client([]);
+        await i.applyHelloSynced("archive", { kind: "control", op: "hello_ok", archive: { changes: [], at: 4 } });
+        await i.applyHelloSynced("unread_marks", hello(undefined));
+        expect(i.onJournal).toEqual({ archive: true, unread_marks: false });
+        expect(readSince("archive", SESSION)).toBe(4);
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+    });
+});

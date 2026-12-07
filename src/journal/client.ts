@@ -63,12 +63,13 @@ import {
 import { isAgentRoomTitle, isStartCommand, NEW_CONVERSATION_STALE_MS, startedSessionIntents } from "./needs-you";
 import { SeenTracker } from "./seen-tracker";
 import {
-    type ArchiveDelta,
-    applyArchiveChanges,
-    archiveBatches,
-    parseArchiveDelta,
-    readArchiveSince,
-    writeArchiveSince,
+    type IdDelta,
+    type SyncedSetName,
+    applyIdChanges,
+    idBatches,
+    parseIdDelta,
+    readSince,
+    writeSince,
 } from "./server-archive";
 import { mergeSessionStatus } from "./status";
 import { appendFeedPage, kindsWithMore } from "./tracker/projectActivity";
@@ -367,6 +368,11 @@ export const collapsedSubagentStore: IdSetStore = makeIdSetStore(
     "matron_journal_collapsed_subagents_v1",
     "collapsed-subagents",
 );
+// The journal-synced sets (src/journal/server-archive.ts): store, the state they cache, health flag.
+const SYNCED = {
+    archive: [archiveStore, "archivedIds", "archive"],
+    unread_marks: [unreadStore, "unreadOverrideIds", "unread"],
+} as const;
 
 interface ConversationHistoryState {
     initialized: boolean;
@@ -739,10 +745,10 @@ export class MatronJournalClient {
     // Per setting: bumped by every journal value from a frame, hello or GET, so a PATCH answer that
     // was sent before one does not overwrite it as the confirmed value.
     private settingsHeardGen = zeroSettingGens();
-    // Journal archive writes per conversation: the state the user last chose, and whether a POST
-    // is in flight. One POST at a time per conversation, always for the latest choice.
-    private archiveWanted = new Map<string, boolean>();
-    private archiveSending = new Set<string>();
+    // Journal-synced set writes per set and conversation (keyed set name + id): the state the user
+    // last chose, and whether a POST is in flight. One POST at a time, always for the latest choice.
+    private syncWanted = new Map<string, boolean>();
+    private syncSending = new Set<string>();
     // Coordinator consent switch: bumped by every write, so a GET sent before one is dropped and
     // only the latest write's answer moves the switch; the journal's last known value (where a
     // failed write puts the switch back); and the write chain that keeps PUTs in tap order.
@@ -848,10 +854,10 @@ export class MatronJournalClient {
     // The journal's list while a carry-over is pending or failed: the sidebar keeps the
     // browser-local set until the import lands, so local pins never vanish mid-import.
     private stagedPins: ConvoPin[] | null = null;
-    // Whether this journal syncs the archive (journal protocol "Archived conversations"): learnt from
-    // hello_ok, or assumed from a stored cursor until then, so an Archive tapped before the first
-    // hello still reaches a journal this browser has synced with.
-    private archiveOnJournal = false;
+    // Whether this journal syncs each set (archive, marked unread): learnt from hello_ok, or assumed
+    // from a stored cursor until then, so a change made before the first hello still reaches a
+    // journal this browser has synced with.
+    private onJournal = { archive: false, unread_marks: false };
 
     public get sessionGeneration(): number {
         return this.sessionGen;
@@ -1639,7 +1645,7 @@ export class MatronJournalClient {
     }
 
     public markConversationUnread(id: string): void {
-        this.setFlag(unreadStore, "unreadOverrideIds", id, true);
+        this.setSynced("unread_marks", id, true);
     }
 
     /**
@@ -5469,7 +5475,10 @@ export class MatronJournalClient {
         this.sessionGen += 1;
         this.pinImportStarted = false;
         this.stagedPins = null;
-        this.archiveOnJournal = readArchiveSince(session) !== undefined;
+        this.onJournal = {
+            archive: readSince("archive", session) !== undefined,
+            unread_marks: readSince("unread_marks", session) !== undefined,
+        };
         this.settingsConfirmed = undefined;
         this.storeHydrated = allStores(true);
         const writeProbeKey = `${archiveStore.storageKey(session)}:__wprobe__`;
@@ -5625,7 +5634,10 @@ export class MatronJournalClient {
         this.connection = new JournalConnection(session.serverUrl, session.token, {
             canSuspend: () => this.suspendGuard?.() ?? false,
             cursor: async () => (await this.database?.cursor()) ?? cursor ?? 0,
-            archiveSince: () => readArchiveSince(session) ?? 0,
+            helloSince: () => ({
+                archive_since: readSince("archive", session) ?? 0,
+                unread_marks_since: readSince("unread_marks", session) ?? 0,
+            }),
             onFrame: async (frame) => {
                 if (current()) await this.handleFrame(frame);
             },
@@ -5735,117 +5747,127 @@ export class MatronJournalClient {
     }
 
     private setArchived(conversationId: string, archived: boolean): void {
-        if (!this.setFlag(archiveStore, "archivedIds", conversationId, archived)) return;
-        if (archived && conversationId === this.state.selectedConversationId) this.clearSelection();
-        if (this.archiveOnJournal) void this.sendArchive(conversationId, archived);
+        if (this.setSynced("archive", conversationId, archived) && archived) {
+            if (conversationId === this.state.selectedConversationId) this.clearSelection();
+        }
     }
 
-    // ── Journal-synced archive (src/journal/server-archive.ts) ──────────────
+    // ── Journal-synced sets: archive and marked unread (src/journal/server-archive.ts) ──────────
+
+    /** A tap that adds `id` to or removes it from a synced set: saved here, then sent to a journal
+     *  that syncs the set. Returns whether it was saved. */
+    private setSynced(name: SyncedSetName, id: string, on: boolean): boolean {
+        const [store, stateKey] = SYNCED[name];
+        const saved = this.setFlag(store, stateKey, id, on);
+        if (saved && this.onJournal[name]) void this.sendSynced(name, id, on);
+        return saved;
+    }
 
     /**
-     * POST /archive for an Archive/Unarchive tap. Writes for one conversation go one at a time and
+     * POST /archive or /unread-marks for a tap. Writes for one conversation go one at a time and
      * always carry the latest choice, so the journal ends where the user did. A refusal puts the row
      * back only while that refused state is still the user's latest choice.
      */
-    private async sendArchive(conversationId: string, archived: boolean): Promise<void> {
-        this.archiveWanted.set(conversationId, archived);
-        if (this.archiveSending.has(conversationId)) return;
+    private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean): Promise<void> {
+        const key = name + conversationId;
+        this.syncWanted.set(key, on);
+        if (this.syncSending.has(key)) return;
         const api = this.api;
         const session = this.state.session;
         if (!api || !session) return;
-        this.archiveSending.add(conversationId);
+        this.syncSending.add(key);
         try {
             let sent: boolean | undefined;
-            while (this.archiveWanted.get(conversationId) !== sent) {
-                const want = this.archiveWanted.get(conversationId)!;
+            while (this.syncWanted.get(key) !== sent) {
+                const want = this.syncWanted.get(key)!;
                 try {
-                    await api.setArchived([conversationId], want);
+                    await api.setSynced(name, [conversationId], want);
                     sent = want;
                 } catch (error) {
                     if (this.api !== api || this.state.session !== session) return;
-                    if (this.archiveWanted.get(conversationId) !== want) continue;
-                    this.archiveWanted.delete(conversationId);
-                    this.writeArchivedIds(
-                        applyArchiveChanges(this.state.archivedIds, [
-                            { convo_id: conversationId, archived_at: want ? null : 0, auto: false },
-                        ]),
+                    if (this.syncWanted.get(key) !== want) continue;
+                    this.syncWanted.delete(key);
+                    this.writeSyncedIds(
+                        name,
+                        applyIdChanges(this.state[SYNCED[name][1]], [{ convo_id: conversationId, on: !want }]),
                     );
-                    this.patch({
-                        controlError: `Couldn't ${want ? "archive" : "unarchive"}: ${errorMessage(error)}`,
-                    });
+                    const verb =
+                        name === "archive" ? (want ? "archive" : "unarchive") : `mark ${want ? "unread" : "read"}`;
+                    this.patch({ controlError: `Couldn't ${verb}: ${errorMessage(error)}` });
                     return;
                 }
             }
-            this.archiveWanted.delete(conversationId);
+            this.syncWanted.delete(key);
         } finally {
-            this.archiveSending.delete(conversationId);
+            this.syncSending.delete(key);
         }
     }
 
     /**
-     * hello_ok's `archive`, on a journal that syncs it. The first sync in this browser asks for the
-     * whole set: the browser-local ids the journal does not have are carried over (Archive on another
-     * device meanwhile is kept too), and only then is the cursor stored, so a failed carry-over is
-     * tried again on the next connect.
+     * hello_ok's `archive` or `unread_marks`, on a journal that syncs the set. The first sync in
+     * this browser asks for the whole set: the browser-local ids the journal does not have are
+     * carried over (changes on another device meanwhile are kept too), and only then is the cursor
+     * stored, so a failed carry-over is tried again on the next connect.
      */
-    private async applyHelloArchive(hello: JournalControlFrame): Promise<void> {
-        const delta = parseArchiveDelta(hello.archive);
+    private async applyHelloSynced(name: SyncedSetName, hello: JournalControlFrame): Promise<void> {
+        const delta = parseIdDelta(hello[name]);
         const session = this.state.session;
         const api = this.api;
-        // A journal that does not answer archive_since (older, or rolled back) keeps the
-        // browser-local archive; the stored cursor stays for when it syncs again.
-        if (!delta) this.archiveOnJournal = false;
+        // A journal that does not answer `<name>_since` (older, or rolled back) keeps the
+        // browser-local set; the stored cursor stays for when it syncs again.
+        if (!delta) this.onJournal[name] = false;
         if (!delta || !session || !api) return;
-        this.archiveOnJournal = true;
-        if (readArchiveSince(session) !== undefined) {
-            this.applyArchiveDelta(delta);
+        this.onJournal[name] = true;
+        if (readSince(name, session) !== undefined) {
+            this.applySyncedDelta(name, delta);
             return;
         }
-        const onJournal = applyArchiveChanges(new Set<string>(), delta.changes);
-        const local = archiveStore.read(session);
+        const onJournal = applyIdChanges(new Set<string>(), delta.changes);
+        const local = SYNCED[name][0].read(session);
         const toImport = local.ok ? [...local.ids].filter((id) => !onJournal.has(id)) : [];
-        if (!this.writeArchivedIds(new Set([...onJournal, ...toImport]))) return;
+        if (!this.writeSyncedIds(name, new Set([...onJournal, ...toImport]))) return;
         try {
-            for (const batch of archiveBatches(toImport)) await api.setArchived(batch, true);
+            for (const batch of idBatches(toImport)) await api.setSynced(name, batch, true);
         } catch {
             return;
         }
-        if (this.api === api && this.state.session === session) writeArchiveSince(session, delta.at);
+        if (this.api === api && this.state.session === session) writeSince(name, session, delta.at);
     }
 
-    /** An `archive` frame, or hello_ok's changes since the stored cursor. */
-    private applyArchiveDelta(delta: ArchiveDelta): void {
+    /** A live `archive` or `unread_marks` frame, or hello_ok's changes since the stored cursor. */
+    private applySyncedDelta(name: SyncedSetName, delta: IdDelta): void {
         const session = this.state.session;
         if (!session) return;
-        this.archiveOnJournal = true;
-        const next = applyArchiveChanges(this.state.archivedIds, delta.changes);
+        this.onJournal[name] = true;
+        const ids = this.state[SYNCED[name][1]];
+        const next = applyIdChanges(ids, delta.changes);
         // The cursor only moves once the set it describes is saved, so a reload never skips a change.
         // An unwritable store may hold less than is shown, so an unchanged set is written again too.
-        const unsaved = next !== this.state.archivedIds || !this.storeWritable.archive;
-        if (unsaved && !this.writeArchivedIds(next)) return;
-        const since = readArchiveSince(session);
-        if (since !== undefined && delta.at > since) writeArchiveSince(session, delta.at);
+        const unsaved = next !== ids || !this.storeWritable[SYNCED[name][2]];
+        if (unsaved && !this.writeSyncedIds(name, next)) return;
+        const since = readSince(name, session);
+        if (since !== undefined && delta.at > since) writeSince(name, session, delta.at);
     }
 
-    /** Adopt an archived set from the journal: shown at once, and saved in this browser. Returns
+    /** Adopt a synced set from the journal: shown at once, and saved in this browser. Returns
      *  whether it was saved. */
-    private writeArchivedIds(next: Set<string>): boolean {
+    private writeSyncedIds(name: SyncedSetName, next: Set<string>): boolean {
         const session = this.state.session;
         if (!session) return false;
+        const [store, stateKey, storeName] = SYNCED[name];
         let saved = true;
         try {
-            archiveStore.write(session, next);
-            this.storeWritable.archive = true;
+            store.write(session, next);
         } catch {
             saved = false;
-            this.storeWritable.archive = false;
-            this.logStorageDiag("write_fail", "archive", false);
+            this.logStorageDiag("write_fail", storeName, false);
         }
-        const before = this.state.archivedIds;
-        this.patch({ archivedIds: next, preferencesUnavailable: this.storageUnavailable("archive") });
+        this.storeWritable[storeName] = saved;
+        const before = this.state[stateKey];
+        this.patch({ [stateKey]: next, preferencesUnavailable: this.storageUnavailable(storeName) });
         // Only a newly archived chat closes; one already open from the Archived tab stays.
         const selected = this.state.selectedConversationId;
-        if (selected && next.has(selected) && !before.has(selected)) this.clearSelection();
+        if (name === "archive" && selected && next.has(selected) && !before.has(selected)) this.clearSelection();
         return saved;
     }
 
@@ -5903,7 +5925,7 @@ export class MatronJournalClient {
         // The in-memory no-op shortcut is only safe after the unread store has hydrated successfully.
         // Otherwise a stale-empty mirror may mask a persisted override, so re-read before deleting.
         if (this.api && this.storeHydrated.unread && !this.state.unreadOverrideIds.has(id)) return true;
-        return this.setFlag(unreadStore, "unreadOverrideIds", id, false);
+        return this.setSynced("unread_marks", id, false);
     }
 
     private agentRpc(agentDeviceId: number, method: string, params: unknown): Promise<RpcReply> {
@@ -6086,7 +6108,10 @@ export class MatronJournalClient {
     private async handleReady(hello?: JournalControlFrame): Promise<void> {
         // hello_ok carries the pin list on a journal with pins; its absence means an older journal.
         if (hello !== undefined) this.applyJournalPins(pinsFromContainer(hello));
-        if (hello !== undefined) void this.applyHelloArchive(hello);
+        if (hello !== undefined) {
+            void this.applyHelloSynced("archive", hello);
+            void this.applyHelloSynced("unread_marks", hello);
+        }
         const gen = this.sessionGen;
         const db = this.database;
         const connection = this.connection;
@@ -6196,9 +6221,9 @@ export class MatronJournalClient {
             this.handleBoxDefaultsFrame(frame);
             return;
         }
-        if (frame.kind === "archive") {
-            const delta = parseArchiveDelta(frame);
-            if (delta) this.applyArchiveDelta(delta);
+        if (frame.kind === "archive" || frame.kind === "unread_marks") {
+            const delta = parseIdDelta(frame);
+            if (delta) this.applySyncedDelta(frame.kind, delta);
             return;
         }
         if (frame.kind === "pins") {

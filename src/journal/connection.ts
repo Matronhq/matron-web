@@ -17,8 +17,8 @@ import {
 
 interface JournalConnectionCallbacks {
     cursor(): Promise<number>;
-    /** The archive cursor for hello's `archive_since` (0 = the whole set); undefined omits it. */
-    archiveSince?(): number | undefined;
+    /** Extra hello fields: the synced-set cursors (`archive_since`, `unread_marks_since`). */
+    helloSince?(): Record<string, number>;
     onFrame(frame: ServerFrame): Promise<void>;
     /**
      * Optional batched sink for sequenced journal frames. When present, consecutive journal frames
@@ -297,14 +297,13 @@ export class JournalConnection {
                     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return;
                     const valve = this.resyncStreak < 2;
                     if (valve && typeof cursor === "number") this.helloCursor = cursor;
-                    const archiveSince = this.callbacks.archiveSince?.();
                     socket.send(
                         JSON.stringify({
                             op: "hello",
                             token: this.token,
                             cursor,
                             ...(valve ? { max_replay: MAX_CLIENT_REPLAY } : {}),
-                            ...(archiveSince !== undefined ? { archive_since: archiveSince } : {}),
+                            ...this.callbacks.helloSince?.(),
                         }),
                     );
                 })
