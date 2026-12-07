@@ -736,12 +736,13 @@ export function MediaViewer({
                     ) ?? []),
                 ];
                 if (focusable.length === 0) return;
-                const first = focusable[0];
-                const last = focusable[focusable.length - 1];
-                const edge = event.shiftKey ? first : last;
-                if (document.activeElement === edge || !cardRef.current?.contains(document.activeElement)) {
+                // The control Tab would leave from, and the one it wraps to (reversed for Shift+Tab).
+                const [from, to] = event.shiftKey
+                    ? [focusable[0], focusable[focusable.length - 1]]
+                    : [focusable[focusable.length - 1], focusable[0]];
+                if (document.activeElement === from || !cardRef.current?.contains(document.activeElement)) {
                     event.preventDefault();
-                    (event.shiftKey ? last : first).focus();
+                    to.focus();
                 }
                 return;
             }
