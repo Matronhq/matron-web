@@ -38,12 +38,9 @@ export interface IdDelta {
 /** The journal accepts at most this many ids per POST /archive or /unread-marks. */
 export const ID_BATCH_MAX = 500;
 
-/** The auto-archive choices offered in Settings, in days (0 = off). */
-export const AUTO_ARCHIVE_CHOICES: readonly number[] = [0, 14, 30, 90];
-
 /** `{changes, at}` from hello_ok, a live frame or a GET; undefined when `raw` does not have that
- *  shape. A change's state is `archived_at` (ms, null = unarchived) or `marked_unread` (bool);
- *  malformed changes are dropped. */
+ *  shape. A change's state is `archived_at` (ms, null = unarchived) or `marked_unread` (bool):
+ *  null and false are off, any other value on. Changes without an id or a state are dropped. */
 export function parseIdDelta(raw: unknown): IdDelta | undefined {
     if (!isObject(raw) || !Array.isArray(raw.changes)) return undefined;
     const at = typeof raw.at === "number" && Number.isFinite(raw.at) && raw.at >= 0 ? raw.at : 0;
@@ -51,9 +48,7 @@ export function parseIdDelta(raw: unknown): IdDelta | undefined {
     for (const change of raw.changes) {
         if (!isObject(change) || typeof change.convo_id !== "string" || !change.convo_id) continue;
         const state = "marked_unread" in change ? change.marked_unread : change.archived_at;
-        if (state === null || typeof state === "boolean" || (typeof state === "number" && Number.isFinite(state))) {
-            changes.push({ convo_id: change.convo_id, on: state !== null && state !== false });
-        }
+        if (state !== undefined) changes.push({ convo_id: change.convo_id, on: state !== null && state !== false });
     }
     return { changes, at };
 }
@@ -76,11 +71,6 @@ export function idBatches(ids: Iterable<string>): string[][] {
     const out: string[][] = [];
     for (let i = 0; i < all.length; i += ID_BATCH_MAX) out.push(all.slice(i, i + ID_BATCH_MAX));
     return out;
-}
-
-/** "Off", "After 30 days" … for a stored value, including one this build does not offer. */
-export function autoArchiveLabel(days: number): string {
-    return days === 0 ? "Off" : `After ${days} day${days === 1 ? "" : "s"}`;
 }
 
 export function sinceStorageKey(name: SyncedSetName, session: Session): string {

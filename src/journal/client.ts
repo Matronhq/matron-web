@@ -368,11 +368,19 @@ export const collapsedSubagentStore: IdSetStore = makeIdSetStore(
     "matron_journal_collapsed_subagents_v1",
     "collapsed-subagents",
 );
-// The journal-synced sets (src/journal/server-archive.ts): store, the state they cache, health flag.
-const SYNCED = {
-    archive: [archiveStore, "archivedIds", "archive"],
-    unread_marks: [unreadStore, "unreadOverrideIds", "unread"],
+// Each persisted id set by state key: its store and health-flag name.
+const FLAGS = {
+    archivedIds: [archiveStore, "archive"],
+    pinnedIds: [pinnedStore, "pinned"],
+    favoriteIds: [favoriteStore, "favorite"],
+    unreadOverrideIds: [unreadStore, "unread"],
+    collapsedSubagentParentIds: [collapsedSubagentStore, "collapsed"],
 } as const;
+type FlagKey = keyof typeof FLAGS;
+const FLAG_ENTRIES = Object.entries(FLAGS) as [FlagKey, (typeof FLAGS)[FlagKey]][];
+// The journal-synced sets (src/journal/server-archive.ts) and the state they cache.
+const SYNCED = { archive: "archivedIds", unread_marks: "unreadOverrideIds" } as const;
+const SYNCED_NAMES = Object.keys(SYNCED) as SyncedSetName[];
 
 interface ConversationHistoryState {
     initialized: boolean;
@@ -749,8 +757,6 @@ export class MatronJournalClient {
     // last chose, and whether a POST is in flight. One POST at a time, always for the latest choice.
     private syncWanted = new Map<string, boolean>();
     private syncSending = new Set<string>();
-    // Keys whose latest choice is a quiet clear (opening a chat): not put back when refused.
-    private syncQuiet = new Set<string>();
     // Coordinator consent switch: bumped by every write, so a GET sent before one is dropped and
     // only the latest write's answer moves the switch; the journal's last known value (where a
     // failed write puts the switch back); and the write chain that keeps PUTs in tap order.
@@ -859,7 +865,7 @@ export class MatronJournalClient {
     // Whether this journal syncs each set (archive, marked unread): learnt from hello_ok, or assumed
     // from a stored cursor until then, so a change made before the first hello still reaches a
     // journal this browser has synced with.
-    private onJournal = { archive: false, unread_marks: false };
+    private onJournal: Partial<Record<SyncedSetName, boolean>> = {};
 
     public get sessionGeneration(): number {
         return this.sessionGen;
@@ -1424,7 +1430,7 @@ export class MatronJournalClient {
         // after the fact must not arm a watchdog that only an incoming frame can clear, or an
         // idle session reports "not syncing" as an error.
         if (opts?.fromRpcCreate) this.armRpcCreateWatchdog(conversationId);
-        if (opts?.clearUnread ?? true) this.clearUnreadOverride(conversationId, true);
+        if (opts?.clearUnread ?? true) this.clearUnreadOverride(conversationId);
         // Opening a conversation, by any route, ends its "New" marker.
         this.clearNewMark(conversationId);
         storeSelectedConversation(this.state.session, conversationId);
@@ -1499,11 +1505,11 @@ export class MatronJournalClient {
     }
 
     public pinConversation(id: string): void {
-        this.setFlag(pinnedStore, "pinnedIds", id, true);
+        this.setFlag("pinnedIds", id, true);
     }
 
     public unpinConversation(id: string): void {
-        this.setFlag(pinnedStore, "pinnedIds", id, false);
+        this.setFlag("pinnedIds", id, false);
     }
 
     // ── Journal pins (only while state.journalPins is non-null) ─────────────
@@ -1639,11 +1645,11 @@ export class MatronJournalClient {
     }
 
     public favoriteConversation(id: string): void {
-        this.setFlag(favoriteStore, "favoriteIds", id, true);
+        this.setFlag("favoriteIds", id, true);
     }
 
     public unfavoriteConversation(id: string): void {
-        this.setFlag(favoriteStore, "favoriteIds", id, false);
+        this.setFlag("favoriteIds", id, false);
     }
 
     public markConversationUnread(id: string): void {
@@ -1658,7 +1664,7 @@ export class MatronJournalClient {
      */
     public toggleSubagentCollapse(parentId: string): void {
         const collapse = !this.state.collapsedSubagentParentIds.has(parentId);
-        const applied = this.setFlag(collapsedSubagentStore, "collapsedSubagentParentIds", parentId, collapse);
+        const applied = this.setFlag("collapsedSubagentParentIds", parentId, collapse);
         // Collapsing suppresses the parent's child rows. If the reading pane is pointed at one of
         // those now-hidden children, leaving selection there lets the next snapshot resync reject it
         // and swap the pane to an unrelated top-level convo. Fold selection UP to the (still-visible)
@@ -5479,10 +5485,7 @@ export class MatronJournalClient {
         this.sessionGen += 1;
         this.pinImportStarted = false;
         this.stagedPins = null;
-        this.onJournal = {
-            archive: readSince("archive", session) !== undefined,
-            unread_marks: readSince("unread_marks", session) !== undefined,
-        };
+        for (const name of SYNCED_NAMES) this.onJournal[name] = readSince(name, session) !== undefined;
         this.settingsConfirmed = undefined;
         this.storeHydrated = allStores(true);
         const writeProbeKey = `${archiveStore.storageKey(session)}:__wprobe__`;
@@ -5558,11 +5561,8 @@ export class MatronJournalClient {
 
         const conversations = await this.database.conversations();
         const storedConversationId = storedSelectedConversation(session);
-        const archivedIds = this.rereadIds(session, "archive", archiveStore, new Set());
-        const pinnedIds = this.rereadIds(session, "pinned", pinnedStore, new Set());
-        const favoriteIds = this.rereadIds(session, "favorite", favoriteStore, new Set());
-        const unreadOverrideIds = this.rereadIds(session, "unread", unreadStore, new Set());
-        const collapsedSubagentParentIds = this.rereadIds(session, "collapsed", collapsedSubagentStore, new Set());
+        const sets = this.rereadIds(session, false);
+        const { archivedIds, pinnedIds, collapsedSubagentParentIds } = sets;
         const bootstrapReadFailed = this.storageUnavailable(this.firstUnreadableStore());
         const selectedConversation = firstSelectableConversation(
             conversations,
@@ -5576,11 +5576,7 @@ export class MatronJournalClient {
             config: this.state.config,
             session,
             conversations,
-            archivedIds,
-            pinnedIds,
-            favoriteIds,
-            unreadOverrideIds,
-            collapsedSubagentParentIds,
+            ...sets,
             preferencesUnavailable: bootstrapReadFailed,
             selectedConversationId: selectedConversation?.id,
             // The last adopted journal pins, until hello_ok brings the current list — unless
@@ -5598,17 +5594,9 @@ export class MatronJournalClient {
                 if (!next || next.token !== currentSession.token) void this.logout("You signed out in another tab.");
                 return;
             }
-            const flagStore = (
-                [
-                    ["archive", archiveStore, "archivedIds"],
-                    ["pinned", pinnedStore, "pinnedIds"],
-                    ["favorite", favoriteStore, "favoriteIds"],
-                    ["unread", unreadStore, "unreadOverrideIds"],
-                    ["collapsed", collapsedSubagentStore, "collapsedSubagentParentIds"],
-                ] as const
-            ).find(([, store]) => event.key === store.storageKey(currentSession));
+            const flagStore = FLAG_ENTRIES.find(([, [store]]) => event.key === store.storageKey(currentSession));
             if (!flagStore) return;
-            const [key, store, field] = flagStore;
+            const [field, [store, key]] = flagStore;
             const read = store.read(currentSession);
             this.storeHydrated[key] = read.ok;
             if (read.ok) this.storeWritable[key] = true;
@@ -5760,26 +5748,23 @@ export class MatronJournalClient {
 
     /** A tap that adds `id` to or removes it from a synced set: saved here, then sent to a journal
      *  that syncs the set. Returns whether it was saved. */
-    private setSynced(name: SyncedSetName, id: string, on: boolean, quiet?: boolean): boolean {
-        const [store, stateKey] = SYNCED[name];
-        const saved = this.setFlag(store, stateKey, id, on);
-        if (saved && this.onJournal[name]) void this.sendSynced(name, id, on, quiet);
+    private setSynced(name: SyncedSetName, id: string, on: boolean): boolean {
+        const saved = this.setFlag(SYNCED[name], id, on);
+        if (saved && this.onJournal[name]) void this.sendSynced(name, id, on);
         return saved;
     }
 
     /**
      * POST /archive or /unread-marks for a tap. Writes for one conversation go one at a time and
      * always carry the latest choice, so the journal ends where the user did. A refusal puts the row
-     * back only while that refused state is still the user's latest choice, and not for a `quiet`
-     * write (the clear on opening a chat), which is left as is without an error.
+     * back only while that refused state is still the user's latest choice. A refused unread mark
+     * clear (opening a chat, Mark read) is left cleared without an error: the read is what counts.
      */
-    private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean, quiet?: boolean): Promise<void> {
+    private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean): Promise<void> {
         // Keyed per session too, so a write still in flight from before a sign-in never carries this
         // session's choices.
         const key = this.sessionGen + name + conversationId;
         this.syncWanted.set(key, on);
-        if (quiet) this.syncQuiet.add(key);
-        else this.syncQuiet.delete(key);
         if (this.syncSending.has(key)) return;
         const api = this.api;
         const session = this.state.session;
@@ -5796,13 +5781,13 @@ export class MatronJournalClient {
                     if (this.api !== api || this.state.session !== session) return;
                     if (this.syncWanted.get(key) !== want) continue;
                     this.syncWanted.delete(key);
-                    if (this.syncQuiet.delete(key)) return;
+                    if (name === "unread_marks" && !want) return;
                     this.writeSyncedIds(
                         name,
-                        applyIdChanges(this.state[SYNCED[name][1]], [{ convo_id: conversationId, on: !want }]),
+                        applyIdChanges(this.state[SYNCED[name]], [{ convo_id: conversationId, on: !want }]),
                     );
-                    const verb =
-                        name === "archive" ? (want ? "archive" : "unarchive") : `mark ${want ? "unread" : "read"}`;
+                    // Only a mark is left to refuse for unread marks (clears returned above).
+                    const verb = name === "archive" ? (want ? "archive" : "unarchive") : "mark unread";
                     this.patch({ controlError: `Couldn't ${verb}: ${errorMessage(error)}` });
                     return;
                 }
@@ -5810,7 +5795,6 @@ export class MatronJournalClient {
             this.syncWanted.delete(key);
         } finally {
             this.syncSending.delete(key);
-            this.syncQuiet.delete(key);
         }
     }
 
@@ -5826,15 +5810,14 @@ export class MatronJournalClient {
         const api = this.api;
         // A journal that does not answer `<name>_since` (older, or rolled back) keeps the
         // browser-local set; the stored cursor stays for when it syncs again.
-        if (!delta) this.onJournal[name] = false;
+        this.onJournal[name] = !!delta;
         if (!delta || !session || !api) return;
-        this.onJournal[name] = true;
         if (readSince(name, session) !== undefined) {
             this.applySyncedDelta(name, delta);
             return;
         }
         const onJournal = applyIdChanges(new Set<string>(), delta.changes);
-        const local = SYNCED[name][0].read(session);
+        const local = FLAGS[SYNCED[name]][0].read(session);
         // A marked-unread row the journal has cleared (marked and read elsewhere) is not imported.
         const known = name === "archive" ? onJournal : new Set(delta.changes.map((change) => change.convo_id));
         // An unreadable local set is not replaced: the carry-over waits for the next connect.
@@ -5844,7 +5827,7 @@ export class MatronJournalClient {
         try {
             for (const batch of idBatches(toImport)) {
                 // An id taken out of the set meanwhile (unarchived, read) is not sent back.
-                const still = batch.filter((id) => this.state[SYNCED[name][1]].has(id));
+                const still = batch.filter((id) => this.state[SYNCED[name]].has(id));
                 if (still.length) await api.setSynced(name, still, true);
             }
         } catch {
@@ -5858,11 +5841,11 @@ export class MatronJournalClient {
         const session = this.state.session;
         if (!session) return;
         this.onJournal[name] = true;
-        const ids = this.state[SYNCED[name][1]];
+        const ids = this.state[SYNCED[name]];
         const next = applyIdChanges(ids, delta.changes);
         // The cursor only moves once the set it describes is saved, so a reload never skips a change.
         // An unwritable store may hold less than is shown, so an unchanged set is written again too.
-        const unsaved = next !== ids || !this.storeWritable[SYNCED[name][2]];
+        const unsaved = next !== ids || !this.storeWritable[FLAGS[SYNCED[name]][1]];
         if (unsaved && !this.writeSyncedIds(name, next)) return;
         const since = readSince(name, session);
         if (since !== undefined && delta.at > since) writeSince(name, session, delta.at);
@@ -5871,12 +5854,12 @@ export class MatronJournalClient {
     /** Adopt a synced set from the journal: shown at once, and saved in this browser. Returns
      *  whether it was saved. */
     private writeSyncedIds(name: SyncedSetName, next: Set<string>): boolean {
-        const session = this.state.session;
-        if (!session) return false;
-        const [store, stateKey, storeName] = SYNCED[name];
+        const stateKey = SYNCED[name];
+        const [store, storeName] = FLAGS[stateKey];
         let saved = true;
         try {
-            store.write(session, next);
+            // Every caller has checked that there is a session.
+            store.write(this.state.session!, next);
         } catch {
             saved = false;
             this.logStorageDiag("write_fail", storeName, false);
@@ -5890,23 +5873,10 @@ export class MatronJournalClient {
         return saved;
     }
 
-    private setFlag(
-        store: IdSetStore,
-        stateKey: "archivedIds" | "pinnedIds" | "favoriteIds" | "unreadOverrideIds" | "collapsedSubagentParentIds",
-        id: string,
-        on: boolean,
-    ): boolean {
+    private setFlag(stateKey: FlagKey, id: string, on: boolean): boolean {
         const session = this.state.session;
         if (!session) return false;
-
-        const storeName = {
-            archivedIds: "archive",
-            pinnedIds: "pinned",
-            favoriteIds: "favorite",
-            unreadOverrideIds: "unread",
-            collapsedSubagentParentIds: "collapsed",
-        }[stateKey] as "archive" | "pinned" | "favorite" | "unread" | "collapsed";
-
+        const [store, storeName] = FLAGS[stateKey];
         const current = store.read(session);
         this.storeHydrated[storeName] = current.ok;
         if (!current.ok) {
@@ -5941,11 +5911,11 @@ export class MatronJournalClient {
         return true;
     }
 
-    private clearUnreadOverride(id: string, quiet?: boolean): boolean {
+    private clearUnreadOverride(id: string): boolean {
         // The in-memory no-op shortcut is only safe after the unread store has hydrated successfully.
         // Otherwise a stale-empty mirror may mask a persisted override, so re-read before deleting.
         if (this.api && this.storeHydrated.unread && !this.state.unreadOverrideIds.has(id)) return true;
-        return this.setSynced("unread_marks", id, false, quiet);
+        return this.setSynced("unread_marks", id, false);
     }
 
     private agentRpc(agentDeviceId: number, method: string, params: unknown): Promise<RpcReply> {
@@ -6016,16 +5986,17 @@ export class MatronJournalClient {
     }
 
     /** Re-read one persisted id set after a resync; an unreadable store keeps the in-memory ids. */
-    private rereadIds(
-        session: NonNullable<ClientState["session"]>,
-        key: keyof typeof this.storeHydrated,
-        store: IdSetStore,
-        current: Set<string>,
-    ): Set<string> {
-        const read = store.read(session);
-        this.storeHydrated[key] = read.ok;
-        if (!read.ok) this.logStorageDiag("read_fail", key, false);
-        return read.ok ? read.ids : current;
+    private rereadIds(session: ClientState["session"], keep: boolean): Pick<ClientState, FlagKey> {
+        const sets = {} as Pick<ClientState, FlagKey>;
+        for (const [stateKey, [store, key]] of FLAG_ENTRIES) {
+            const read = session && store.read(session);
+            if (read) {
+                this.storeHydrated[key] = read.ok;
+                if (!read.ok) this.logStorageDiag("read_fail", key, false);
+            }
+            sets[stateKey] = read && (read.ok || !keep) ? read.ids : this.state[stateKey];
+        }
+        return sets;
     }
 
     private async replaceSnapshot(): Promise<void> {
@@ -6065,35 +6036,18 @@ export class MatronJournalClient {
         if (!owns()) return;
         const conversations = keepUnchangedConversations(this.state.conversations, await db.conversations());
         if (!owns()) return;
-        let { archivedIds, pinnedIds, favoriteIds, unreadOverrideIds, collapsedSubagentParentIds } = this.state;
-        const session = this.state.session;
-        if (session) {
-            archivedIds = this.rereadIds(session, "archive", archiveStore, archivedIds);
-            pinnedIds = this.rereadIds(session, "pinned", pinnedStore, pinnedIds);
-            favoriteIds = this.rereadIds(session, "favorite", favoriteStore, favoriteIds);
-            unreadOverrideIds = this.rereadIds(session, "unread", unreadStore, unreadOverrideIds);
-            collapsedSubagentParentIds = this.rereadIds(
-                session,
-                "collapsed",
-                collapsedSubagentStore,
-                collapsedSubagentParentIds,
-            );
-        }
+        const sets = this.rereadIds(this.state.session, true);
         const selectedConversation = firstSelectableConversation(
             conversations,
             previousSelection,
-            archivedIds,
-            collapsedSubagentParentIds,
+            sets.archivedIds,
+            sets.collapsedSubagentParentIds,
         );
         this.applyJournalPins(pinsFromContainer(snapshot));
         this.patch({
             agents: snapshot.agents ?? this.state.agents,
             conversations,
-            archivedIds,
-            pinnedIds,
-            favoriteIds,
-            unreadOverrideIds,
-            collapsedSubagentParentIds,
+            ...sets,
             selectedConversationId: selectedConversation?.id,
             preferencesUnavailable: this.storageUnavailable(this.firstUnreadableStore()),
         });
@@ -6128,10 +6082,7 @@ export class MatronJournalClient {
     private async handleReady(hello?: JournalControlFrame): Promise<void> {
         // hello_ok carries the pin list on a journal with pins; its absence means an older journal.
         if (hello !== undefined) this.applyJournalPins(pinsFromContainer(hello));
-        if (hello !== undefined) {
-            void this.applyHelloSynced("archive", hello);
-            void this.applyHelloSynced("unread_marks", hello);
-        }
+        if (hello !== undefined) for (const name of SYNCED_NAMES) void this.applyHelloSynced(name, hello);
         const gen = this.sessionGen;
         const db = this.database;
         const connection = this.connection;

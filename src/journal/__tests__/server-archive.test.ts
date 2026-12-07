@@ -8,7 +8,8 @@ Please see LICENSE files in the repository root for full details.
 import { TextEncoder as NodeTextEncoder } from "node:util";
 
 import { archiveStore, MatronJournalClient } from "../client";
-import { applyIdChanges, autoArchiveLabel, idBatches, parseIdDelta, readSince, writeSince } from "../server-archive";
+import { applyIdChanges, idBatches, parseIdDelta, readSince, writeSince } from "../server-archive";
+import { autoArchiveLabel } from "../SettingsSheet";
 import type { ClientState, JournalControlFrame, ServerFrame, Session } from "../types";
 
 const SESSION: Session = {
@@ -32,7 +33,7 @@ describe("server archive helpers", () => {
                     { convo_id: "a", archived_at: 5, auto: true },
                     { convo_id: "b", archived_at: null },
                     { convo_id: "", archived_at: 1 },
-                    { convo_id: "c", archived_at: "x" },
+                    { convo_id: "c" },
                 ],
                 at: 9,
             }),

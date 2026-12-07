@@ -833,7 +833,7 @@ export class DesktopNotifier {
         this.open.clear();
         if (this.env.document && this.baseTitle !== undefined) this.env.document.title = this.baseTitle;
         this.lastBadge = -1;
-        if (this.expiryTimer !== undefined) clearTimeout(this.expiryTimer);
+        clearTimeout(this.expiryTimer);
         this.expiryTimer = undefined;
     }
 
@@ -1127,7 +1127,7 @@ export class DesktopNotifier {
 
     /** Wakes when the soonest running mute ends, so the bell-slash goes away on time. */
     private scheduleMuteExpiry(now: number): void {
-        if (this.expiryTimer !== undefined) clearTimeout(this.expiryTimer);
+        clearTimeout(this.expiryTimer);
         this.expiryTimer = undefined;
         const ends = (this.settingsSnapshot.view?.convos ?? [])
             .map((row) => row.mute_until)

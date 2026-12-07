@@ -34,7 +34,7 @@ describe("marked-unread deltas", () => {
                 changes: [
                     { convo_id: "a", marked_unread: true },
                     { convo_id: "b", marked_unread: false },
-                    { convo_id: "c", marked_unread: "yes" },
+                    { convo_id: "c" },
                     { convo_id: "", marked_unread: true },
                 ],
                 at: 7,
@@ -262,15 +262,15 @@ describe("journal-synced marked unread in the client", () => {
         expect(i.state.controlError).toBeUndefined();
     });
 
-    it("an explicit Mark read that the journal refuses is put back with an error", async () => {
+    it("an explicit Mark read that the journal refuses also stays cleared, without an error", async () => {
         writeSince("unread_marks", SESSION, 1);
         const { c, i } = client(["x"]);
         i.onJournal.unread_marks = true;
         i.api.setSynced.mockRejectedValueOnce(new Error("nope"));
         c.markConversationRead("x");
         await flush();
-        expect(marked(i)).toEqual(["x"]);
-        expect(i.state.controlError).toBe("Couldn't mark read: nope");
+        expect(marked(i)).toEqual([]);
+        expect(i.state.controlError).toBeUndefined();
     });
 
     it("first sync: a mark the journal has cleared is not carried over", async () => {
