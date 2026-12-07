@@ -19,7 +19,7 @@ import React, { useRef, useState } from "react";
 
 import { JournalApiError, knownErrorMessage } from "./api";
 import type { MatronJournalClient } from "./client";
-import { DeviceSheet } from "./DevicesSettings";
+import { DeviceSheet, messageOf } from "./DevicesSettings";
 import { lockedOutMessage, passwordProblem } from "./password-rules";
 
 export { passwordProblem } from "./password-rules";
@@ -33,7 +33,7 @@ export function changePasswordFailure(error: unknown): string {
         if (error.code === "bad_password" || error.code === "weak_password") return knownErrorMessage(error.code)!;
         if (error.status === 0) return "Couldn't reach the journal. Check your connection and try again.";
     }
-    return error instanceof Error ? error.message : "Something went wrong.";
+    return messageOf(error);
 }
 
 /** What the row says after a change. */

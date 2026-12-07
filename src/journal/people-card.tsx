@@ -28,6 +28,7 @@ import { JournalApiError } from "./api";
 import { formatClockTime } from "./date-format";
 import { PromptGlyph } from "./icons";
 import { MarkdownBody } from "./markdown";
+import { formatMediaSize } from "./media-viewer";
 import { plural } from "./tracker/format";
 import type { InviteAskAnswer, InviteAskDecision } from "./contacts";
 import { InviteAskSection } from "./deferred-ui";
@@ -372,13 +373,7 @@ export function handoverCountsText(details: HandoverDetails): string {
     return parts.length ? parts.join(" · ") : "Nothing but the brief";
 }
 
-export function formatSize(bytes: number | null): string {
-    if (bytes === null) return "";
-    if (bytes < 1000) return `${bytes} B`;
-    // Roll over once the KB figure rounds to 1000, so 999,600 reads "1.0 MB", not "1000 KB".
-    if (Math.round(bytes / 1000) < 1000) return `${Math.round(bytes / 1000)} KB`;
-    return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
-}
+export const formatSize = (bytes: number | null): string => formatMediaSize(bytes) ?? "";
 
 export const HANDOVER_REPLY_HINT =
     "To say why, or to ask for changes, reply on the item: your reply goes to the agent.";

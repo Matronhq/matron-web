@@ -19,7 +19,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { JournalApiError, knownErrorMessage } from "./api";
 import { lockedOutMessage } from "./password-rules";
 import type { MatronJournalClient } from "./client";
-import { DeviceSheet } from "./DevicesSettings";
+import { DeviceSheet, messageOf } from "./DevicesSettings";
 import type { AccountEmail, JournalUser } from "./types";
 
 /** The sentence for a refused address change. */
@@ -35,7 +35,7 @@ export function emailFailure(error: unknown): string {
         if (known) return known;
         if (error.status === 0) return "Couldn't reach the journal. Check your connection and try again.";
     }
-    return error instanceof Error ? error.message : "Something went wrong.";
+    return messageOf(error);
 }
 
 /** A quick shape check before sending; the journal has the last word. */
