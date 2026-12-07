@@ -244,7 +244,7 @@ describe("JournalConnection banner text", () => {
         expect(published).not.toContain("malformed snapshot seq");
         expect(warn).toHaveBeenCalledWith("matron:connection", {
             state: "connecting",
-            reason: "malformed snapshot seq",
+            reason: "Error: malformed snapshot seq",
         });
         connection.stop();
     });

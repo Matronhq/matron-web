@@ -826,7 +826,10 @@ describe("client replay valve", () => {
         await settle();
 
         expect(cb.onState).toHaveBeenCalledWith("connecting", RECONNECTING_NOTICE);
-        expect(warn).toHaveBeenCalledWith("matron:connection", { state: "connecting", reason: "snapshot failed" });
+        expect(warn).toHaveBeenCalledWith("matron:connection", {
+            state: "connecting",
+            reason: "Error: snapshot failed",
+        });
         jest.advanceTimersByTime(60_000);
         await settle();
         expect(FakeSocket.instances.length).toBeGreaterThan(1);

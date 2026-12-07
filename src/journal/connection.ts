@@ -311,7 +311,7 @@ export class JournalConnection {
                 .catch((error) => {
                     // A replaced socket's failed cursor read must not mark the live one offline.
                     if (socket !== this.socket) return;
-                    this.reportState("offline", error instanceof Error ? error.message : "Sync failed");
+                    this.reportState("offline", String(error));
                     socket.close();
                 });
         };
@@ -348,10 +348,7 @@ export class JournalConnection {
         if (this.abandonedSockets.has(socket) && !this.isFastPathFrame(frame)) return;
         if (frame.kind === "rpc") {
             const response: unknown = frame.response;
-            const candidate = (typeof response === "object" && response !== null ? response : {}) as Record<
-                string,
-                unknown
-            >;
+            const candidate = Object(response) as Record<string, unknown>;
             const requestId = typeof candidate.request_id === "string" ? candidate.request_id : undefined;
             const error = candidate.error as Record<string, unknown> | null | undefined;
             if (
@@ -359,7 +356,7 @@ export class JournalConnection {
                 typeof candidate.ok !== "boolean" ||
                 typeof candidate.agent_device_id !== "number" ||
                 !Number.isFinite(candidate.agent_device_id) ||
-                (!candidate.ok && (typeof error !== "object" || typeof error?.code !== "string" || !error.code))
+                (!candidate.ok && (!error?.code || typeof error.code !== "string"))
             ) {
                 this.logRpcDiag("malformed_rpc", requestId);
                 return;
@@ -485,7 +482,7 @@ export class JournalConnection {
         } catch (error) {
             failed = true;
             // stop() already published offline; a late failure must not turn it back into connecting.
-            if (!this.stopped) this.reportState("connecting", error instanceof Error ? error.message : "Sync failed");
+            if (!this.stopped) this.reportState("connecting", String(error));
         } finally {
             this.replacingSnapshot = false;
         }
@@ -525,7 +522,7 @@ export class JournalConnection {
         this.abandonedSockets.add(socket);
         // A socket that is no longer current reports nothing: its successor owns the state.
         if (socket === this.socket) {
-            this.reportState("offline", error instanceof Error ? error.message : "Sync failed");
+            this.reportState("offline", String(error));
         }
         socket.close();
     }
