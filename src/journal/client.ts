@@ -5832,11 +5832,14 @@ export class MatronJournalClient {
         // browser-local set; the stored cursor stays for when it syncs again.
         this.onJournal[name] = !!delta;
         if (!delta || !session || !api) return;
-        // Counts as of the hello: right unless replayed messages follow, which count again.
-        if (hello.seq === (await this.database?.cursor())) await this.applyCounts(hello[name]);
+        // Counts as of the hello: right unless replayed messages follow, which count again. Taken
+        // only once the set is adopted, with no wait before, so a read sent on connect sees the marks.
+        const counts = async (): Promise<void> => {
+            if (hello.seq === (await this.database?.cursor())) await this.applyCounts(hello[name]);
+        };
         if (readSince(name, session) !== undefined) {
             this.applySyncedDelta(name, delta);
-            return;
+            return counts();
         }
         const onJournal = applyIdChanges(new Set<string>(), delta.changes);
         const local = FLAGS[SYNCED[name]][0].read(session);
@@ -5846,6 +5849,7 @@ export class MatronJournalClient {
         if (!local.ok) return;
         const toImport = [...local.ids].filter((id) => !known.has(id));
         if (!this.writeSyncedIds(name, new Set([...onJournal, ...toImport]))) return;
+        await counts();
         try {
             for (const batch of idBatches(toImport)) {
                 // An id taken out of the set meanwhile (unarchived, read) is not sent back.

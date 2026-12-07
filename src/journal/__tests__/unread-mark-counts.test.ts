@@ -12,7 +12,7 @@ import { TextEncoder as NodeTextEncoder } from "node:util";
 import { MatronJournalClient, unreadStore } from "../client";
 import { effectiveUnread } from "../conversation-flags";
 import { JournalDatabase } from "../database";
-import type { ClientState, Conversation, JournalEvent, ServerFrame, Session } from "../types";
+import type { ClientState, Conversation, JournalControlFrame, JournalEvent, ServerFrame, Session } from "../types";
 import { writeSince } from "../server-archive";
 
 const SESSION: Session = {
@@ -31,6 +31,7 @@ type Internals = {
     handleFrame(frame: ServerFrame): Promise<void>;
     refreshConversations(): Promise<void>;
     countsMark: (id: string) => boolean;
+    applyHelloSynced(name: "unread_marks", hello: JournalControlFrame): Promise<void>;
 };
 
 const readMarker = (seq: number, sender: string): JournalEvent => ({
@@ -196,5 +197,18 @@ describe("unread counts from marked-unread changes", () => {
         expect(x().unread_count).toBe(1);
         await i.handleFrame(agentText(7));
         expect(x().unread_count).toBe(2);
+    });
+
+    it("a hello's marks are adopted before any wait, so a read sent on connect sees them", async () => {
+        const { i, x } = await markedChat();
+        i.state = { ...i.state, unreadOverrideIds: new Set() };
+        const hello = {
+            seq: 5,
+            unread_marks: { changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }], at: 4 },
+        } as unknown as JournalControlFrame;
+        const done = i.applyHelloSynced("unread_marks", hello);
+        expect(i.state.unreadOverrideIds.has("x")).toBe(true);
+        await done;
+        expect(x().unread_count).toBe(1);
     });
 });
