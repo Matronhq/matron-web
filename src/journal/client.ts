@@ -5779,7 +5779,8 @@ export class MatronJournalClient {
                 // The set's cursor now: if it moves before a refusal, the journal has spoken since.
                 const at = readSince(name, session);
                 try {
-                    await api.setSynced(name, [conversationId], want);
+                    const answer = await api.setSynced(name, [conversationId], want);
+                    if (owns()) await this.applyCounts(answer);
                     sent = want;
                 } catch (error) {
                     // Signed out meanwhile, or a newer choice to send: the loop decides.
@@ -5822,6 +5823,8 @@ export class MatronJournalClient {
         // browser-local set; the stored cursor stays for when it syncs again.
         this.onJournal[name] = !!delta;
         if (!delta || !session || !api) return;
+        // Counts as of the hello: right unless replayed messages follow, which count again.
+        if (hello.seq === (await this.database?.cursor())) await this.applyCounts(hello[name]);
         if (readSince(name, session) !== undefined) {
             this.applySyncedDelta(name, delta);
             return;
@@ -5838,7 +5841,7 @@ export class MatronJournalClient {
             for (const batch of idBatches(toImport)) {
                 // An id taken out of the set meanwhile (unarchived, read) is not sent back.
                 const still = batch.filter((id) => this.state[SYNCED[name]].has(id));
-                if (still.length) await api.setSynced(name, still, true);
+                if (still.length) await this.applyCounts(await api.setSynced(name, still, true));
             }
         } catch {
             return;
@@ -5859,6 +5862,23 @@ export class MatronJournalClient {
         if (unsaved && !this.writeSyncedIds(name, next)) return;
         const since = readSince(name, session);
         if (since !== undefined && delta.at > since) writeSince(name, session, delta.at);
+    }
+
+    /** The journal's `unread_count` for each marked-unread change in `raw` (`{changes}`) that
+     *  carries one (it counts a marked chat with nothing unread as 1), saved and shown. An older
+     *  journal sends none. */
+    private async applyCounts(raw: unknown): Promise<void> {
+        const db = this.database;
+        let saved = false;
+        const changes = (raw as { changes?: unknown } | undefined)?.changes;
+        for (const change of Array.isArray(changes) ? changes : []) {
+            const count = change?.unread_count;
+            if (db && typeof change.convo_id === "string" && Number.isInteger(count) && count >= 0) {
+                await db.markLocallyRead(change.convo_id, 0, count);
+                saved = true;
+            }
+        }
+        if (saved) await this.refreshConversations();
     }
 
     /** Adopt a synced set from the journal: shown at once, and saved in this browser. Returns
@@ -6205,6 +6225,7 @@ export class MatronJournalClient {
         if (frame.kind === "archive" || frame.kind === "unread_marks") {
             const delta = parseIdDelta(frame);
             if (delta) this.applySyncedDelta(frame.kind, delta);
+            await this.applyCounts(frame);
             return;
         }
         if (frame.kind === "pins") {

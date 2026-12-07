@@ -522,12 +522,13 @@ export class JournalDatabase {
         return results;
     }
 
-    public async markLocallyRead(conversationId: string, upToSeq: number): Promise<void> {
+    /** Read up to `upToSeq`; `unreadCount` is the journal's own count when it sends one. */
+    public async markLocallyRead(conversationId: string, upToSeq: number, unreadCount = 0): Promise<void> {
         const transaction = this.database.transaction("conversations", "readwrite");
         const store = transaction.objectStore("conversations");
         const conversation = (await requestResult(store.get(conversationId))) as Conversation | undefined;
         if (conversation) {
-            conversation.unread_count = 0;
+            conversation.unread_count = unreadCount;
             conversation.read_up_to_seq = Math.max(conversation.read_up_to_seq, upToSeq);
             store.put(conversation);
         }
