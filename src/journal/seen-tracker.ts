@@ -430,7 +430,7 @@ export function observeSeenRows({
     window.addEventListener("resize", scheduleReport);
 
     return () => {
-        if (frame !== undefined) cancelAnimationFrame(frame);
+        cancelAnimationFrame(frame as number);
         root.removeEventListener("scroll", scheduleReport);
         window.removeEventListener("resize", scheduleReport);
         mutations.disconnect();

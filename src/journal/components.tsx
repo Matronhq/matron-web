@@ -1727,7 +1727,7 @@ function ConversationListView({
         // leaked callback fires on a LATER tick (or in a later test), finds its opener
         // disconnected, and yanks focus to the search input — a real focus-steal, and the
         // source of the flaky keyboard-focus test.
-        if (restoreFocusFrameRef.current != null) cancelAnimationFrame(restoreFocusFrameRef.current);
+        cancelAnimationFrame(restoreFocusFrameRef.current as number);
         restoreFocusFrameRef.current = requestAnimationFrame(() => {
             restoreFocusFrameRef.current = undefined;
             if (opener && opener.isConnected) opener.focus();
@@ -1738,7 +1738,7 @@ function ConversationListView({
     // Cancel a pending focus-restore rAF on unmount so it can't fire against a torn-down tree.
     useEffect(
         () => () => {
-            if (restoreFocusFrameRef.current != null) cancelAnimationFrame(restoreFocusFrameRef.current);
+            cancelAnimationFrame(restoreFocusFrameRef.current as number);
         },
         [],
     );
@@ -2853,7 +2853,7 @@ export function useAdaptiveHeader(bodyEl: HTMLElement | null, meterCount = 0): H
 
         return () => {
             observer.disconnect();
-            if (frame != null) cancelAnimationFrame(frame);
+            cancelAnimationFrame(frame as number);
         };
     }, [bodyEl, usageCollapsePx, foldPx]);
 
@@ -3322,7 +3322,7 @@ function HeaderOverflowMenu({
     }, [open]);
     useEffect(
         () => () => {
-            if (restoreFrameRef.current != null) cancelAnimationFrame(restoreFrameRef.current);
+            cancelAnimationFrame(restoreFrameRef.current as number);
         },
         [],
     );
@@ -3351,7 +3351,7 @@ function HeaderOverflowMenu({
         // opener mounted → restore focus to it; archiving the selected conversation clears
         // selection and unmounts this whole header, so skip rather than focus a dead node.
         // Cancel any still-pending restore first so a leaked callback can't fire on a later tick.
-        if (restoreFrameRef.current != null) cancelAnimationFrame(restoreFrameRef.current);
+        cancelAnimationFrame(restoreFrameRef.current as number);
         restoreFrameRef.current = requestAnimationFrame(() => {
             restoreFrameRef.current = undefined;
             if (opener?.isConnected) opener.focus();
