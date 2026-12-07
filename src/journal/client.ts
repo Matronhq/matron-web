@@ -755,8 +755,8 @@ export class MatronJournalClient {
     private settingsHeardGen = zeroSettingGens();
     // Journal-synced set writes per set and conversation (keyed set name + id): the state the user
     // last chose, and whether a POST is in flight. One POST at a time, always for the latest choice.
-    private syncWanted = new Map<string, boolean>();
-    private syncSending = new Set<string>();
+    private wanted = new Map<string, boolean>();
+    private sending = new Set<string>();
     // Coordinator consent switch: bumped by every write, so a GET sent before one is dropped and
     // only the latest write's answer moves the switch; the journal's last known value (where a
     // failed write puts the switch back); and the write chain that keeps PUTs in tap order.
@@ -5764,24 +5764,34 @@ export class MatronJournalClient {
         // Keyed per session too, so a write still in flight from before a sign-in never carries this
         // session's choices.
         const key = this.sessionGen + name + conversationId;
-        this.syncWanted.set(key, on);
-        if (this.syncSending.has(key)) return;
+        this.wanted.set(key, on);
+        if (this.sending.has(key)) return;
         const api = this.api;
         const session = this.state.session;
         if (!api || !session) return;
-        this.syncSending.add(key);
+        // A choice still queued after a sign-out is not sent through the old session.
+        const owns = (): boolean => this.api === api && this.state.session === session;
+        this.sending.add(key);
         try {
             let sent: boolean | undefined;
-            while (this.syncWanted.get(key) !== sent) {
-                const want = this.syncWanted.get(key)!;
+            while (this.wanted.get(key) !== sent && owns()) {
+                const want = this.wanted.get(key)!;
+                // The set's cursor now: if it moves before a refusal, the journal has spoken since.
+                const at = readSince(name, session);
                 try {
                     await api.setSynced(name, [conversationId], want);
                     sent = want;
                 } catch (error) {
-                    if (this.api !== api || this.state.session !== session) return;
-                    if (this.syncWanted.get(key) !== want) continue;
-                    this.syncWanted.delete(key);
-                    if (name === "unread_marks" && !want) return;
+                    // Signed out meanwhile, or a newer choice to send: the loop decides.
+                    if (!owns() || this.wanted.get(key) !== want) continue;
+                    this.wanted.delete(key);
+                    if (readSince(name, session) !== at || (name === "unread_marks" && !want)) {
+                        // A refused clear stays cleared, and a refusal after a journal change is
+                        // not put back over it: either way the next hello asks for the whole set (a
+                        // cursor of -1 reads as none), and the journal's state comes back.
+                        writeSince(name, session, -1);
+                        return;
+                    }
                     this.writeSyncedIds(
                         name,
                         applyIdChanges(this.state[SYNCED[name]], [{ convo_id: conversationId, on: !want }]),
@@ -5792,9 +5802,9 @@ export class MatronJournalClient {
                     return;
                 }
             }
-            this.syncWanted.delete(key);
+            this.wanted.delete(key);
         } finally {
-            this.syncSending.delete(key);
+            this.sending.delete(key);
         }
     }
 

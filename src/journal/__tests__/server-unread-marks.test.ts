@@ -431,4 +431,51 @@ describe("synced-set writes in edge cases", () => {
         ]);
         expect(readSince("unread_marks", SESSION)).toBe(4);
     });
+
+    it("a refused clear makes the next hello ask for the whole set, which brings the journal's mark back", async () => {
+        writeSince("unread_marks", SESSION, 10);
+        const { i } = client(["x"]);
+        i.onJournal.unread_marks = true;
+        i.api.setSynced.mockRejectedValueOnce(new Error("offline"));
+        i.clearUnreadOverride("x");
+        await flush();
+        expect(marked(i)).toEqual([]);
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+        await i.applyHelloSynced("unread_marks", hello({ changes: [{ convo_id: "x", marked_unread: true }], at: 12 }));
+        expect(marked(i)).toEqual(["x"]);
+        expect(i.api.setSynced).toHaveBeenCalledTimes(1);
+        expect(readSince("unread_marks", SESSION)).toBe(12);
+    });
+
+    it("a choice queued before signing out is not sent through the old session", async () => {
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        const first = pending();
+        const oldApi = i.api;
+        oldApi.setSynced.mockReturnValueOnce(first.promise);
+        c.markConversationUnread("x");
+        c.markConversationRead("x");
+        i.sessionGen += 1;
+        i.api = { setSynced: jest.fn().mockResolvedValue({ changes: [] }) };
+        i.state = { ...i.state, session: { ...SESSION } };
+        first.release();
+        await flush();
+        expect(oldApi.setSynced).toHaveBeenCalledTimes(1);
+    });
+
+    it("a refused mark is not put back over a journal change that arrived meanwhile", async () => {
+        writeSince("unread_marks", SESSION, 10);
+        const { c, i } = client([]);
+        i.onJournal.unread_marks = true;
+        const first = pending();
+        i.api.setSynced.mockReturnValueOnce(first.promise);
+        c.markConversationUnread("x");
+        await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "x", marked_unread: true }], at: 11 });
+        first.fail();
+        await flush();
+        expect(marked(i)).toEqual(["x"]);
+        expect(unreadStore.read(SESSION).ids.has("x")).toBe(true);
+        expect(i.state.controlError).toBeUndefined();
+        expect(readSince("unread_marks", SESSION)).toBeUndefined();
+    });
 });
