@@ -3070,14 +3070,16 @@ export class MatronJournalClient {
             // in step, rather than fetching the same page beside it.
             if (this.state.loadingHistory) await this.historyLoadSettled(conversationId);
             else if (api && !this.history.get(conversationId)?.initialized) await this.loadOlderHistory();
-            return this.database === db ? db.events(conversationId) : [];
-        }
-        if (api && !this.history.get(conversationId)?.initialized) {
+        } else if (api && !this.history.get(conversationId)?.initialized) {
+            // A resync wipes stored events and bumps every historyLoadGen: registered there, a page
+            // fetched before it (or before a session change) is dropped rather than written after it.
+            const loadGen = this.historyLoadGen.get(conversationId) ?? 0;
+            this.historyLoadGen.set(conversationId, loadGen);
+            const ownsLoad = (): boolean => this.historyLoadGen.get(conversationId) === loadGen && this.database === db;
             try {
                 const response = await api.messages(conversationId, undefined, HISTORY_PAGE_SIZE);
-                if (this.database !== db) return [];
-                await db.putHistory(response.events);
-                if (!this.history.get(conversationId)?.initialized) {
+                if (ownsLoad()) await db.putHistory(response.events);
+                if (ownsLoad() && !this.history.get(conversationId)?.initialized) {
                     const known = this.state.conversations.find((candidate) => candidate.id === conversationId);
                     const emptyWithKnownHistory = response.events.length === 0 && (known?.last_seq ?? 0) > 0;
                     this.history.set(conversationId, {
@@ -3093,7 +3095,7 @@ export class MatronJournalClient {
                 // Offline or refused: show what is stored.
             }
         }
-        return db.events(conversationId);
+        return this.database === db ? db.events(conversationId) : [];
     }
 
     /**
