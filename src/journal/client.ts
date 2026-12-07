@@ -5832,10 +5832,12 @@ export class MatronJournalClient {
         // browser-local set; the stored cursor stays for when it syncs again.
         this.onJournal[name] = !!delta;
         if (!delta || !session || !api) return;
+        // Signed out (or in again) meanwhile: nothing more from this hello.
+        const owns = (): boolean => this.api === api && this.state.session === session;
         // Counts as of the hello: right unless replayed messages follow, which count again. Taken
         // only once the set is adopted, with no wait before, so a read sent on connect sees the marks.
         const counts = async (): Promise<void> => {
-            if (hello.seq === (await this.database?.cursor())) await this.applyCounts(hello[name]);
+            if (hello.seq === (await this.database?.cursor()) && owns()) await this.applyCounts(hello[name]);
         };
         if (readSince(name, session) !== undefined) {
             this.applySyncedDelta(name, delta);
@@ -5854,12 +5856,12 @@ export class MatronJournalClient {
             for (const batch of idBatches(toImport)) {
                 // An id taken out of the set meanwhile (unarchived, read) is not sent back.
                 const still = batch.filter((id) => this.state[SYNCED[name]].has(id));
-                if (still.length) await api.setSynced(name, still, true);
+                if (still.length && owns()) await api.setSynced(name, still, true);
             }
         } catch {
             return;
         }
-        if (this.api === api && this.state.session === session) writeSince(name, session, delta.at);
+        if (owns()) writeSince(name, session, delta.at);
     }
 
     /** A live `archive` or `unread_marks` frame, or hello_ok's changes since the stored cursor. */

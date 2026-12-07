@@ -228,4 +228,34 @@ describe("unread counts from marked-unread changes", () => {
         await i.handleFrame(agentText(6));
         expect(x().unread_count).toBe(1);
     });
+
+    it("a hello whose session ends while the cursor is read applies no counts", async () => {
+        const { i, x } = await markedChat();
+        let cursor!: (seq: number) => void;
+        jest.spyOn(i.database!, "cursor").mockReturnValue(new Promise((resolve) => (cursor = resolve)));
+        const done = i.applyHelloSynced("unread_marks", {
+            seq: 5,
+            unread_marks: { changes: [{ convo_id: "x", marked_unread: false, unread_count: 0 }], at: 4 },
+        } as unknown as JournalControlFrame);
+        i.state = { ...i.state, session: { ...SESSION } };
+        cursor(5);
+        await done;
+        expect(x().unread_count).toBe(1);
+    });
+
+    it("a first-sync carry-over sends no further batch once its session has ended", async () => {
+        const { i } = await markedChat();
+        localStorage.clear();
+        const ids = Array.from({ length: 501 }, (_, n) => `c${n}`);
+        unreadStore.write(SESSION, new Set(ids));
+        i.api.setSynced.mockImplementation(async () => {
+            i.state = { ...i.state, session: { ...SESSION } };
+            return { changes: [] };
+        });
+        await i.applyHelloSynced("unread_marks", {
+            seq: 5,
+            unread_marks: { changes: [], at: 4 },
+        } as unknown as JournalControlFrame);
+        expect(i.api.setSynced).toHaveBeenCalledTimes(1);
+    });
 });
