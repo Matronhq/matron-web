@@ -131,6 +131,7 @@ async function applyEventToConversation(
     conversation: Conversation,
     event: JournalEvent,
     eventStore: IDBObjectStore,
+    marked?: (conversationId: string) => boolean,
 ): Promise<void> {
     conversation.last_seq = Math.max(conversation.last_seq, event.seq);
     // last_ts (the conversation-list sort key and the "last activity" time)
@@ -176,13 +177,18 @@ async function applyEventToConversation(
         const storedEvents = (await requestResult(
             eventStore.index("byConversation").getAll(event.convo_id),
         )) as JournalEvent[];
-        conversation.unread_count = storedEvents.filter(
+        const unread = storedEvents.filter(
             (candidate) =>
                 candidate.seq > upToSeq &&
                 MESSAGE_EVENT_TYPES.has(candidate.type) &&
                 !candidate.sender.startsWith("user:") &&
                 !isSilentEvent(candidate),
         ).length;
+        // As on the journal: a bridge's read marker leaves a synced mark, which counts as 1 in a
+        // top-level chat with nothing unread. The user's own read marker clears the mark.
+        const keepsMark =
+            !event.sender.startsWith("user:") && !conversation.parent_convo_id && marked?.(event.convo_id);
+        conversation.unread_count = unread || (keepsMark ? 1 : 0);
     }
 }
 
@@ -205,6 +211,9 @@ export class JournalDatabase {
         private readonly database: IDBDatabase,
         private readonly ownSender: string,
     ) {}
+
+    /** Whether a chat carries a Mark unread the journal counts; set by the client while sync is on. */
+    public marked?: (conversationId: string) => boolean;
 
     public static open(serverUrl: string, userId: number, username: string): Promise<JournalDatabase> {
         const name = `matron-journal:${serverUrl}:${userId}`;
@@ -502,7 +511,7 @@ export class JournalDatabase {
                 touched.set(event.convo_id, conversation);
             }
             events.put(event);
-            await applyEventToConversation(conversation, event, events);
+            await applyEventToConversation(conversation, event, events, this.marked);
             cursor = event.seq;
             results.push(true);
         }

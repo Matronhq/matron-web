@@ -30,7 +30,18 @@ type Internals = {
     onJournal: { archive?: boolean; unread_marks?: boolean };
     handleFrame(frame: ServerFrame): Promise<void>;
     refreshConversations(): Promise<void>;
+    countsMark: (id: string) => boolean;
 };
+
+const readMarker = (seq: number, sender: string): JournalEvent => ({
+    kind: "journal",
+    seq,
+    convo_id: "x",
+    ts: seq * 1_000,
+    sender,
+    type: "read_marker",
+    payload: { up_to_seq: seq - 1 },
+});
 
 const agentText = (seq: number): JournalEvent => ({
     kind: "journal",
@@ -66,6 +77,7 @@ async function markedChat(): Promise<{ c: MatronJournalClient; i: Internals; x: 
     writeSince("unread_marks", SESSION, 1);
     i.state = { ...c.getSnapshot(), phase: "signed-in", session: SESSION, unreadOverrideIds: new Set(["x"]) };
     i.database = db;
+    db.marked = i.countsMark;
     i.api = { setSynced: jest.fn().mockResolvedValue({ changes: [] }) };
     await i.refreshConversations();
     const x = (): Conversation => i.state.conversations.find((conversation) => conversation.id === "x")!;
@@ -105,5 +117,21 @@ describe("unread counts from marked-unread changes", () => {
         await i.handleFrame({ kind: "unread_marks", changes: [{ convo_id: "x", marked_unread: false }], at: 2 });
         expect(i.state.unreadOverrideIds.has("x")).toBe(false);
         expect(x().unread_count).toBe(1);
+    });
+
+    it("a bridge's read marker keeps a synced mark's count of 1; the user's own read marker clears it", async () => {
+        const { i, x } = await markedChat();
+        i.onJournal.unread_marks = true;
+        await i.handleFrame(agentText(6));
+        await i.handleFrame(readMarker(7, "agent:bridge"));
+        expect(x().unread_count).toBe(1);
+        await i.handleFrame(readMarker(8, "user:alice"));
+        expect(x().unread_count).toBe(0);
+    });
+
+    it("without mark sync, a bridge's read marker counts only the messages", async () => {
+        const { i, x } = await markedChat();
+        await i.handleFrame(readMarker(6, "agent:bridge"));
+        expect(x().unread_count).toBe(0);
     });
 });

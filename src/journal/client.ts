@@ -870,6 +870,9 @@ export class MatronJournalClient {
     // from a stored cursor until then, so a change made before the first hello still reaches a
     // journal this browser has synced with.
     private onJournal: Partial<Record<SyncedSetName, boolean>> = {};
+    // A Mark unread the journal counts as 1 when nothing else is unread: only while it syncs.
+    private readonly countsMark = (id: string): boolean =>
+        !!this.onJournal.unread_marks && this.state.unreadOverrideIds.has(id);
 
     public get sessionGeneration(): number {
         return this.sessionGen;
@@ -5517,6 +5520,7 @@ export class MatronJournalClient {
         this.defaultsSaving.clear();
         this.api = new JournalApi(session.serverUrl, session.token);
         this.database = await JournalDatabase.open(session.serverUrl, session.userId, session.username);
+        this.database.marked = this.countsMark;
 
         let cursor = await this.database.cursor();
         const freshInstall = cursor === undefined;
