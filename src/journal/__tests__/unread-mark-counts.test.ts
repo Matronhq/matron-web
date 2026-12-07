@@ -100,16 +100,29 @@ describe("unread counts from marked-unread changes", () => {
         expect(x().unread_count).toBe(1);
     });
 
-    it("this device's own clear takes the count from the journal's answer", async () => {
+    it("this device's own mark takes its count from the live frame, not from a late answer", async () => {
         const { c, i, x } = await markedChat();
         i.onJournal.unread_marks = true;
-        i.api.setSynced.mockResolvedValue({ changes: [{ convo_id: "x", marked_unread: false, unread_count: 0 }] });
-        c.markConversationRead("x");
-        for (let tick = 0; tick < 50 && x().unread_count !== 0; tick++) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["x"], false);
-        expect(x().unread_count).toBe(0);
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: false, unread_count: 0 }],
+            at: 2,
+        });
+        let answer!: (value: unknown) => void;
+        i.api.setSynced.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        c.markConversationUnread("x");
+        expect(i.api.setSynced).toHaveBeenCalledWith("unread_marks", ["x"], true);
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }],
+            at: 3,
+        });
+        await i.handleFrame(agentText(6));
+        await i.handleFrame(agentText(7));
+        expect(x().unread_count).toBe(2);
+        answer({ changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }] });
+        for (let tick = 0; tick < 5; tick++) await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(x().unread_count).toBe(2);
     });
 
     it("an older journal's change without a count leaves the count alone", async () => {

@@ -5788,8 +5788,8 @@ export class MatronJournalClient {
                 // The set's cursor now: if it moves before a refusal, the journal has spoken since.
                 const at = readSince(name, session);
                 try {
-                    const answer = await api.setSynced(name, [conversationId], want);
-                    if (owns()) await this.applyCounts(answer);
+                    // The count comes back in the live frame, in order with the messages.
+                    await api.setSynced(name, [conversationId], want);
                     sent = want;
                 } catch (error) {
                     // Signed out meanwhile, or a newer choice to send: the loop decides.
@@ -5850,7 +5850,7 @@ export class MatronJournalClient {
             for (const batch of idBatches(toImport)) {
                 // An id taken out of the set meanwhile (unarchived, read) is not sent back.
                 const still = batch.filter((id) => this.state[SYNCED[name]].has(id));
-                if (still.length) await this.applyCounts(await api.setSynced(name, still, true));
+                if (still.length) await api.setSynced(name, still, true);
             }
         } catch {
             return;
