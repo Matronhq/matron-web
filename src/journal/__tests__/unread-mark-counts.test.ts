@@ -134,4 +134,44 @@ describe("unread counts from marked-unread changes", () => {
         await i.handleFrame(readMarker(6, "agent:bridge"));
         expect(x().unread_count).toBe(0);
     });
+
+    it("the first message after a synced mark's own count takes its place; later ones count", async () => {
+        const { i, x } = await markedChat();
+        i.onJournal.unread_marks = true;
+        await i.handleFrame(agentText(6));
+        expect(x().unread_count).toBe(1);
+        await i.handleFrame(agentText(7));
+        expect(x().unread_count).toBe(2);
+    });
+
+    it("a mark on a chat with a real unread message adds nothing, so the next message counts", async () => {
+        const { i, x } = await markedChat();
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: false, unread_count: 0 }],
+            at: 2,
+        });
+        await i.handleFrame(agentText(6));
+        i.onJournal.unread_marks = true;
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }],
+            at: 3,
+        });
+        expect(x().unread_count).toBe(1);
+        await i.handleFrame(agentText(7));
+        expect(x().unread_count).toBe(2);
+    });
+
+    it("a resync snapshot takes a synced mark's lone count as the mark's own", async () => {
+        const { i, x } = await markedChat();
+        i.onJournal.unread_marks = true;
+        await i.database!.replaceWithSnapshot({
+            seq: 9,
+            conversations: [{ id: "x", title: "x", last_seq: 9, unread_count: 1, created_at: 1 } as Conversation],
+        });
+        await i.database!.putHistory([agentText(3)]);
+        await i.handleFrame(agentText(10));
+        expect(x().unread_count).toBe(1);
+    });
 });
