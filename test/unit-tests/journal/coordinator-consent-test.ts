@@ -141,6 +141,55 @@ describe("spawnConsentRowsIn", () => {
             outcome: expect.objectContaining({ outcome: "started" }),
         });
     });
+
+    it("reloads the same card with the latest related manual fallback and keeps its outcome", () => {
+        const request = {
+            ...spawnCard(10),
+            payload: { ...spawnCard(10).payload, agent: "claude", model: "opus", model_source: "explicit" },
+        };
+        const fallback = (seq: number, over: Record<string, unknown> = {}, convo = "c1"): JournalEvent =>
+            event(
+                seq,
+                "item",
+                {
+                    consent: "spawn",
+                    spawn_manual_fallback: {
+                        request_id: "spawn-1",
+                        reason: "The box cannot run the approved model.",
+                        runtime: { agent: "codex", request_id: "wrong-ask", task: "wrong task" },
+                        ...over,
+                    },
+                },
+                convo,
+            );
+        const unrelated = [
+            fallback(9),
+            fallback(21, {}, "c2"),
+            fallback(22, { request_id: "spawn-2" }),
+            fallback(23, { runtime: [] }),
+            fallback(24, { reason: " " }),
+            fallback(25, { runtime: { model: 4 } }),
+        ];
+        expect(spawnConsentRowsIn([request, ...unrelated], "spawn-1")).toEqual({ request, outcome: null });
+        const rows = spawnConsentRowsIn(
+            [request, fallback(18, { reason: "Old update" }), fallback(20), ...unrelated, outcome(26)],
+            "spawn-1",
+        );
+        expect(rows).toEqual({
+            request: {
+                ...request,
+                payload: {
+                    kind: "agent_spawn",
+                    request_id: "spawn-1",
+                    task: "Run the suite",
+                    agent: "codex",
+                    manual_approval_reason: "The box cannot run the approved model.",
+                },
+            },
+            outcome: outcome(26).payload,
+            manualFallbackSeq: 20,
+        });
+    });
 });
 
 describe("coordinatorBadgeText", () => {

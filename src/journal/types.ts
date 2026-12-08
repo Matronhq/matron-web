@@ -1847,6 +1847,73 @@ export function spawnOutcomeKind(payload: EventPayload): SpawnOutcomeKind {
     return "unknown";
 }
 
+const SPAWN_RUNTIME_FIELDS = [
+    "agent",
+    "agent_source",
+    "model",
+    "model_source",
+    "effort",
+    "effort_source",
+    "dropped_model",
+    "dropped_effort",
+    "fallback_model",
+    "fallback_reason",
+];
+
+export interface SpawnManualFallback {
+    seq: number;
+    reason: string;
+    runtime: Record<string, unknown>;
+}
+
+export function spawnFallbackKey(convoId: string, requestId: string): string {
+    return JSON.stringify([convoId, requestId]);
+}
+
+function spawnManualFallback(event: JournalEvent): (SpawnManualFallback & { requestId: string }) | undefined {
+    if (event.type !== "item" || event.payload.consent !== "spawn") return undefined;
+    const value = event.payload.spawn_manual_fallback;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const { request_id, reason, runtime } = value as Record<string, unknown>;
+    if (
+        typeof request_id !== "string" ||
+        !request_id ||
+        typeof reason !== "string" ||
+        !reason.trim() ||
+        !runtime ||
+        typeof runtime !== "object" ||
+        Array.isArray(runtime)
+    )
+        return undefined;
+    const options = runtime as Record<string, unknown>;
+    if (SPAWN_RUNTIME_FIELDS.some((field) => Object.hasOwn(options, field) && typeof options[field] !== "string")) {
+        return undefined;
+    }
+    return { requestId: request_id, seq: event.seq, reason, runtime: options };
+}
+
+export function readSpawnManualFallbacks(events: readonly JournalEvent[]): Map<string, SpawnManualFallback> {
+    const fallbacks = new Map<string, SpawnManualFallback>();
+    for (const event of events) {
+        const fallback = spawnManualFallback(event);
+        if (!fallback) continue;
+        const key = spawnFallbackKey(event.convo_id, fallback.requestId);
+        if ((fallbacks.get(key)?.seq ?? -1) < fallback.seq) fallbacks.set(key, fallback);
+    }
+    return fallbacks;
+}
+
+export function applySpawnManualFallback(request: JournalEvent, fallback?: SpawnManualFallback): JournalEvent {
+    if (!fallback || fallback.seq <= request.seq) return request;
+    const payload: EventPayload = { ...request.payload, manual_approval_reason: fallback.reason };
+    for (const field of SPAWN_RUNTIME_FIELDS) {
+        const value = fallback.runtime[field];
+        if (typeof value === "string") payload[field] = value;
+        else delete payload[field];
+    }
+    return { ...request, payload };
+}
+
 /** One agent-spawn ask as a conversation's events tell it: its card and its outcome, if any. */
 export interface SpawnConsentRows {
     /** The `permission_request` (kind `agent_spawn`) that asked; null when it is not here. */
@@ -1855,6 +1922,7 @@ export interface SpawnConsentRows {
     outcome: EventPayload | null;
     /** The Coordinator's answer to the card, when it gave one (spawnConsentRowsIn). */
     coordinatorDecision?: CoordinatorDecision;
+    manualFallbackSeq?: number;
 }
 
 /**
@@ -1869,7 +1937,10 @@ export function findSpawnConsentRows(events: readonly JournalEvent[], requestId:
         if (event.type === "permission_request" && event.payload.kind === "agent_spawn") request ??= event;
         else if (event.type === "spawn_outcome") outcome = event.payload;
     }
-    return { request, outcome };
+    if (!request) return { request, outcome };
+    const fallback = readSpawnManualFallbacks(events).get(spawnFallbackKey(request.convo_id, requestId));
+    if (!fallback || fallback.seq <= request.seq) return { request, outcome };
+    return { request: applySpawnManualFallback(request, fallback), outcome, manualFallbackSeq: fallback.seq };
 }
 
 export function spawnOutcomeSnippet(payload: EventPayload): string {

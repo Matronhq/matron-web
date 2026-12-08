@@ -366,12 +366,14 @@ describe("ProjectPage launch approvals", () => {
                 launches: [
                     { ...claim, spawn_id: "spawn-a", state: "failed", error_code: "bad_workdir" },
                     { ...claim, spawn_id: "spawn-b", state: "released", error_code: "grant_runtime_mismatch" },
+                    { ...claim, spawn_id: "spawn-c", state: "failed", error_code: "already_assigned" },
                 ],
             }),
         );
         const history = container.querySelector('[aria-label="Launch history"]');
         expect(history?.textContent).toContain("The workspace folder is unavailable on the target box.");
         expect(history?.textContent).toContain("The box cannot run the approved model or effort.");
+        expect(history?.textContent).toContain("The mission already has a worker.");
     });
 
     it("refreshes project detail after a write and after a stale conflict", async () => {

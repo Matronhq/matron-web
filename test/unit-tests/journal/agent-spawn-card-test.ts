@@ -46,6 +46,7 @@ const SESSION: Session = {
 interface ClientInternals {
     state: ClientState;
     database?: unknown;
+    patch(update: Partial<ClientState>): void;
 }
 
 function internals(client: MatronJournalClient): ClientInternals {
@@ -217,6 +218,77 @@ describe("agent_spawn card dispatch", () => {
         expect(rendered.container.querySelector(".mj_SpawnDetail_runs .mj_SpawnDetail_value")?.textContent).toBe(
             "sonnet",
         );
+    });
+
+    it("reopens the same live card with its new runtime after a grant returns to manual approval", async () => {
+        const request = spawnCardEvent({ agent: "claude", model: "opus", effort: "max" });
+        const client = signedInClient({ events: [request] });
+        const approvals = jest
+            .spyOn(client, "answerAgentSpawn")
+            .mockRejectedValueOnce(new JournalApiError("conflict", 409))
+            .mockResolvedValueOnce(undefined);
+        rendered = await renderClient(client);
+        const card = (): Element => rendered!.container.querySelector(".mj_PromptCard_spawn")!;
+        const approve = (): HTMLButtonElement | undefined =>
+            [...card().querySelectorAll<HTMLButtonElement>("button")].find(
+                (button) => button.textContent === "Approve",
+            );
+        const reason = "This box defaults to Codex and cannot run the approved model or effort.";
+        const fallback = (
+            seq: number,
+            over: Record<string, unknown> = {},
+            convoId = request.convo_id,
+        ): JournalEvent => ({
+            ...request,
+            seq,
+            convo_id: convoId,
+            type: "item",
+            payload: {
+                num: 31,
+                action: "reopened",
+                consent: "spawn",
+                spawn_manual_fallback: {
+                    request_id: "spawn-1",
+                    reason,
+                    runtime: { agent: "codex", agent_source: "box_default" },
+                    ...over,
+                },
+            },
+        });
+        const addEvents = async (...events: JournalEvent[]): Promise<void> => {
+            await act(async () => {
+                internals(client).patch({
+                    events: [...client.getSnapshot().events, ...events].sort((a, b) => a.seq - b.seq),
+                });
+            });
+        };
+
+        expect(card().querySelector(".mj_SpawnDetail_runs")?.textContent).toBe("RunsClaude · opus · max");
+        await act(async () => approve()!.click());
+        expect(card().querySelector(".mj_Answered")?.textContent).toBe("Already answered or expired");
+        expect(approve()).toBeUndefined();
+
+        await addEvents(
+            fallback(39),
+            fallback(41, { request_id: "spawn-other" }),
+            fallback(42, {}, "c-other"),
+            fallback(44, { runtime: [] }),
+            fallback(45, { runtime: { model: 4 } }),
+        );
+        expect(card().querySelector(".mj_Answered")?.textContent).toBe("Already answered or expired");
+        expect(card().textContent).not.toContain(reason);
+        expect(card().querySelector(".mj_SpawnDetail_runs")?.textContent).toBe("RunsClaude · opus · max");
+
+        await addEvents(fallback(43));
+        expect(rendered.container.querySelectorAll(".mj_PromptCard_spawn")).toHaveLength(1);
+        expect(card().querySelector(".mj_SpawnDetail_runs")?.textContent).toBe("RunsCodex (box default)");
+        expect(card().textContent).toContain(reason);
+        expect(card().querySelector(".mj_Answered")).toBeNull();
+        await act(async () => approve()!.click());
+        expect(approvals.mock.calls.map(([id, decision]) => [id, decision])).toEqual([
+            ["spawn-1", "approve"],
+            ["spawn-1", "approve"],
+        ]);
     });
 
     it("falls back to the first line of the task when topic is absent", async () => {

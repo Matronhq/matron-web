@@ -89,6 +89,11 @@ const launchErrors = new Map([
     ["managed_reservation_unconfirmed", "The target box could not confirm the reservation."],
     ["orphaned", "The Journal restarted before the launch was confirmed."],
     ["account_locked", "The account was locked before launch."],
+    ["mission_closed", "The mission closed before launch."],
+    ["project_closed", "The project closed before launch."],
+    ["coordinator_changed", "The requesting conversation is no longer the Coordinator."],
+    ["already_assigned", "The mission already has a worker."],
+    ["target_unavailable", "The target box is no longer available for this launch."],
 ]);
 
 export function ProjectLaunchApprovals({

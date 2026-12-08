@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { JournalApiError } from "../api";
 import type { MatronJournalClient } from "../client";
-import { resetSessionStops } from "../coordinator-consent";
+import { resetSessionStops, spawnConsentRowsIn } from "../coordinator-consent";
 import type {
     JournalEvent,
     SpawnConsentRows,
@@ -1473,6 +1473,44 @@ describe("ItemDetail spawn consent", () => {
         expect(card.querySelector(".mj_SpawnTask")?.textContent).toBe("Run the suite and fix flakes");
         expect(button(container, "Approve")).toBeDefined();
         expect(button(container, "Deny")).toBeDefined();
+    });
+
+    it("reloads the updated runtime and reason for the same manual approval in Tracker", async () => {
+        const client = fakeClient();
+        const request = spawnCard({ agent: "claude" });
+        const marker = (seq: number, requestId: string, runtime: unknown): JournalEvent => ({
+            ...request,
+            seq,
+            type: "item",
+            payload: {
+                consent: "spawn",
+                spawn_manual_fallback: {
+                    request_id: requestId,
+                    reason: "The box cannot run the approved model.",
+                    runtime,
+                },
+            },
+        });
+        client.spawnConsentRows.mockImplementation(async (_convoId, requestId: string) =>
+            spawnConsentRowsIn(
+                [
+                    request,
+                    marker(41, "sp_1", { agent: "codex", agent_source: "box_default" }),
+                    marker(42, "sp_2", { model: "unrelated" }),
+                    marker(43, "sp_1", null),
+                ],
+                requestId,
+            ),
+        );
+        const { container } = await render(client, consentItem());
+        const card = container.querySelector(".mj_TrackerConsent .mj_PromptCard_spawn")!;
+        expect(card.querySelector(".mj_SpawnDetail_runs .mj_SpawnDetail_value")?.textContent).toBe(
+            "Codex (box default)",
+        );
+        expect(card.textContent).toContain("The box cannot run the approved model.");
+        expect(card.textContent).not.toContain("opus");
+        await act(async () => button(container, "Approve")!.click());
+        expect(client.answerSpawnConsent).toHaveBeenCalledWith(31, "sp_1", "approve", expect.any(AbortSignal));
     });
 
     it("sits between the links and the body while the card has not arrived", async () => {
