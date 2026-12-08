@@ -1360,6 +1360,63 @@ describe("MatronJournalClient attachment send state machine", () => {
         );
         const bare = send.mock.calls.find(([frame]) => frame.payload?.filename === "plain.png");
         expect(bare?.[0].payload).not.toHaveProperty("caption");
+        expect(bare?.[0].payload).not.toHaveProperty("as_file");
+    });
+
+    it("marks a directly attached audio file as a file even if named like a voice note", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const send = jest.fn().mockReturnValue(true);
+        state.state = signedInState(client);
+        state.database = fakeDatabase({});
+        state.api = {
+            messages: jest.fn().mockResolvedValue({ events: [] }),
+            uploadMedia: jest.fn().mockResolvedValue({ media_id: "media-1" }),
+        };
+        state.connection = { send };
+
+        await client.sendAttachment(fileFixture("voice-note.webm", "audio/webm", [1]), "c1");
+
+        expect(send.mock.calls[0][0].payload).toMatchObject({ filename: "voice-note.webm", as_file: true });
+    });
+
+    it("replays legacy audio outbox rows without adding as_file", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const send = jest.fn().mockReturnValue(true);
+        const row: PendingMessage = {
+            localId: "L1",
+            convoId: "c1",
+            body: "",
+            createdAt: 1,
+            kind: "file",
+            filename: "voice-note.webm",
+            size: 2,
+            contentType: "audio/webm",
+            blobRef: "media-1",
+            attachState: "sending",
+        };
+        state.state = signedInState(client);
+        state.database = fakeDatabase({ outbox: jest.fn().mockResolvedValue([row]) });
+        state.connection = { send };
+
+        await state.handleReady();
+
+        expect(send).toHaveBeenCalledWith({
+            op: "send",
+            convo_id: "c1",
+            type: "file",
+            blob_ref: "media-1",
+            local_id: "L1",
+            payload: {
+                blob_ref: "media-1",
+                name: "voice-note.webm",
+                filename: "voice-note.webm",
+                content_type: "audio/webm",
+                size: 2,
+                local_id: "L1",
+            },
+        });
     });
 
     it("re-sends the caption on reconnect replay (sendPendingMessage path)", async () => {
@@ -2560,6 +2617,37 @@ describe("MatronJournalClient attachment tray", () => {
         expect(client.getSnapshot().composerAttachments).toEqual({});
     });
 
+    it("sends picked audio as a file, including on retry and reconnect replay", async () => {
+        const { client, state, send } = trayClient();
+        const { database, rows } = attachmentDatabase();
+        state.database = database;
+        send.mockReturnValueOnce(false);
+
+        client.stageFiles([fileFixture("music.mp3", "audio/mpeg", [1])]);
+        await client.sendStagedFiles("c1", "listen to this");
+
+        expect(frames(send)[0].payload).toMatchObject({
+            filename: "music.mp3",
+            content_type: "audio/mpeg",
+            caption: "listen to this",
+            as_file: true,
+        });
+        const [row] = rows.values();
+        expect(row).toMatchObject({ attachState: "error", errorKind: "send_failed", asFile: true });
+
+        await client.retryAttachment(row.localId);
+        expect(frames(send)[1]).toEqual(frames(send)[0]);
+
+        send.mockClear();
+        await state.handleReady();
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                op: "send",
+                payload: expect.objectContaining({ local_id: row.localId, as_file: true }),
+            }),
+        );
+    });
+
     it("uploads several files in order under one batch, with the caption on the first only", async () => {
         const order: number[] = [];
         const uploadMedia = jest.fn().mockImplementation(async (bytes: ArrayBuffer) => {
@@ -2569,7 +2657,7 @@ describe("MatronJournalClient attachment tray", () => {
         });
         const { client, send } = trayClient(uploadMedia);
 
-        client.stageFiles([png("a.png", 1), fileFixture("b.txt", "text/plain", [2]), png("c.png", 3)]);
+        client.stageFiles([png("a.png", 1), fileFixture("b.mp3", "audio/mpeg", [2]), png("c.png", 3)]);
         await client.sendStagedFiles("c1", "three things");
 
         expect(order).toEqual([1, 2, 3]);
@@ -2585,6 +2673,9 @@ describe("MatronJournalClient attachment tray", () => {
             [batchId, 3, 3],
         ]);
         expect(sent.map((frame) => frame.payload.caption)).toEqual(["three things", undefined, undefined]);
+        expect(sent[0].payload).not.toHaveProperty("as_file");
+        expect(sent[1].payload).toMatchObject({ filename: "b.mp3", as_file: true });
+        expect(sent[2].payload).not.toHaveProperty("as_file");
     });
 
     it("reports upload progress on the uploading file", async () => {
@@ -2797,10 +2888,12 @@ describe("MatronJournalClient voice notes", () => {
         );
     });
 
-    it("returns sent after persistence when upload fails and exposes a retryable outbox error", async () => {
+    it("keeps a failed voice note retryable and omits as_file on retry and replay", async () => {
         const client = new MatronJournalClient();
         const state = internals(client);
-        const { database } = attachmentDatabase();
+        const { database, rows } = attachmentDatabase();
+        const send = jest.fn().mockReturnValue(true);
+        const uploadMedia = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ media_id: "m" });
         const arrayBufferDescriptor = Object.getOwnPropertyDescriptor(File.prototype, "arrayBuffer");
         Object.defineProperty(File.prototype, "arrayBuffer", {
             configurable: true,
@@ -2810,26 +2903,38 @@ describe("MatronJournalClient voice notes", () => {
         state.database = database;
         state.api = {
             messages: jest.fn().mockResolvedValue({ events: [] }),
-            uploadMedia: jest.fn().mockRejectedValue(new Error("offline")),
+            uploadMedia,
         };
-        state.connection = { send: jest.fn().mockReturnValue(true) };
+        state.connection = { send };
 
         try {
             await expect(client.sendVoiceNote(new Blob(["voice"], { type: "audio/webm" }), "c1")).resolves.toBe("sent");
+
+            expect(client.getSnapshot().pendingMessages).toEqual([
+                expect.objectContaining({
+                    filename: "voice-note.webm",
+                    contentType: "audio/webm",
+                    attachState: "error",
+                    errorKind: "upload_failed",
+                    canRetry: true,
+                }),
+            ]);
+
+            const [row] = rows.values();
+            expect(row).not.toHaveProperty("asFile");
+            await client.retryAttachment(row.localId);
+            expect(send).toHaveBeenCalledTimes(1);
+            const payload = send.mock.calls[0][0].payload;
+            expect(payload).toMatchObject({ filename: "voice-note.webm", content_type: "audio/webm" });
+            expect(payload).not.toHaveProperty("as_file");
+
+            send.mockClear();
+            await state.handleReady();
+            expect(send).toHaveBeenCalledWith(expect.objectContaining({ op: "send", payload }));
         } finally {
             if (arrayBufferDescriptor) Object.defineProperty(File.prototype, "arrayBuffer", arrayBufferDescriptor);
             else delete (File.prototype as Partial<File>).arrayBuffer;
         }
-
-        expect(client.getSnapshot().pendingMessages).toEqual([
-            expect.objectContaining({
-                filename: "voice-note.webm",
-                contentType: "audio/webm",
-                attachState: "error",
-                errorKind: "upload_failed",
-                canRetry: true,
-            }),
-        ]);
     });
 });
 
