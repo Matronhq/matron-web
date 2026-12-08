@@ -191,6 +191,28 @@ describe("unread counts from marked-unread changes", () => {
         expect(x().unread_count).toBe(1);
     });
 
+    it("a count-only change leaves a snapshot's unknown read point unknown for a later mark", async () => {
+        const { i, x } = await markedChat();
+        i.onJournal.unread_marks = true;
+        await i.database!.replaceWithSnapshot({
+            seq: 9,
+            conversations: [{ id: "x", title: "x", last_seq: 9, unread_count: 0, created_at: 1 } as Conversation],
+        });
+        await i.database!.putHistory([agentText(3)]);
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: false, unread_count: 0 }],
+            at: 5,
+        });
+        await i.handleFrame({
+            kind: "unread_marks",
+            changes: [{ convo_id: "x", marked_unread: true, unread_count: 1 }],
+            at: 6,
+        });
+        await i.handleFrame(agentText(10));
+        expect(x().unread_count).toBe(1);
+    });
+
     it("history fetched ahead of the replay does not count before its rows are applied", async () => {
         const { i, x } = await markedChat();
         i.onJournal.unread_marks = true;

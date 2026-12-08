@@ -5893,7 +5893,8 @@ export class MatronJournalClient {
         for (const change of Array.isArray(changes) ? changes : []) {
             const count = change?.unread_count;
             if (db && typeof change.convo_id === "string" && Number.isInteger(count) && count >= 0) {
-                await db.markLocallyRead(change.convo_id, 0, count);
+                // No read point (-1): an unknown one stays unknown, a known one is kept.
+                await db.markLocallyRead(change.convo_id, -1, count);
                 saved = true;
             }
         }
