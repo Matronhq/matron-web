@@ -726,6 +726,7 @@ export class MatronJournalClient {
     // reconnect replay; `left` then `current_changed`) costs one GET.
     private conversationMissionsRefetchTimer?: number;
     private trackerProjectGen = 0;
+    private trackerProjectInvalidations?: Set<string>;
     // Pending marker-driven inbox refetch. A burst of `item` markers (a reconnect replay, a batch of
     // agent writes) coalesces into ONE inbox walk instead of one per marker.
     private trackerInboxRefetchTimer?: number;
@@ -4397,9 +4398,16 @@ export class MatronJournalClient {
         if (!api) return;
         const gen = ++this.trackerProjectGen;
         const key = String(id).replace(/^#/, "");
+        const invalidations = new Set<string>();
+        this.trackerProjectInvalidations = invalidations;
         try {
             const detail = await api.project(id);
             if (this.api !== api || this.trackerProjectGen !== gen) return;
+            // A change can arrive while a deep link is still resolving its project number to an ID.
+            if (invalidations.has(detail.project.id) || invalidations.has(detail.merged_from?.id ?? "")) {
+                await this.loadProject(id);
+                return;
+            }
             // A merged project answers with the project it went into: follow it, so the page's
             // number guard matches instead of spinning on "Loading…".
             const view = this.state.trackerView;
@@ -4413,7 +4421,32 @@ export class MatronJournalClient {
         } catch (error) {
             if (this.api !== api || this.trackerProjectGen !== gen) return;
             this.patch({ projectLoadError: { id: key, message: errorMessage(error) } });
+        } finally {
+            if (this.trackerProjectInvalidations === invalidations) this.trackerProjectInvalidations = undefined;
         }
+    }
+
+    private refetchProjectLaunchApprovalIfShown(projectId?: string): void {
+        const view = this.state.trackerView;
+        const selected = view?.selectedProjectId;
+        if (
+            !view?.open ||
+            view.view !== "missions" ||
+            selected == null ||
+            view.selectedItemId != null ||
+            view.selectedMissionId != null ||
+            view.briefingOpen
+        )
+            return;
+        if (projectId !== undefined) {
+            const loaded = this.state.trackerProject?.project;
+            if (loaded?.num !== selected) {
+                this.trackerProjectInvalidations?.add(projectId);
+                return;
+            }
+            if (loaded.id !== projectId) return;
+        }
+        void this.loadProject(selected);
     }
 
     public async writeTrackerProjectLaunchApproval(
@@ -6167,6 +6200,8 @@ export class MatronJournalClient {
 
         // A briefing frame missed while offline is never replayed: refetch the card on (re)connect.
         this.refetchBriefingIfShown();
+        // Project launch approval changes also arrive only on live sockets.
+        this.refetchProjectLaunchApprovalIfShown();
         // Nor is a defaults frame: refetch while the Settings sheet shows them.
         if (this.defaultsViewers > 0) void this.loadDefaults();
         if (this.boxDefaultsViewers > 0) void this.loadBoxDefaults();
@@ -6271,6 +6306,10 @@ export class MatronJournalClient {
         }
         if (frame.kind === "control" && frame.op === "settings") {
             this.applySettingsFrame(frame.settings);
+            return;
+        }
+        if (frame.kind === "control" && frame.op === "project_launch_approval_changed" && frame.project_id) {
+            this.refetchProjectLaunchApprovalIfShown(frame.project_id);
             return;
         }
         if (frame.kind === "control" && frame.op === "error") {

@@ -70,6 +70,27 @@ const launchStates: Record<ProjectLaunchApproval["launches"][number]["state"], s
     released: "Returned to manual approval after project grant",
 };
 
+const launchErrors = new Map([
+    ["grant_runtime_mismatch", "The box cannot run the approved model or effort."],
+    ["project_approval_changed", "The project grant or its scope changed before the reservation."],
+    ["continuation_blocked", "The box could not reserve the worker."],
+    ["agent_unreachable", "The box was unreachable before launch."],
+    ["journal_restarted", "The Journal restarted before the reservation."],
+    ["approval_required", "The target box requires signed approval."],
+    ["lockdown", "The target box is in lockdown."],
+    ["bad_workdir", "The workspace folder is unavailable on the target box."],
+    ["bad_model", "The target box rejected the model."],
+    ["bad_effort", "The target box rejected the effort setting."],
+    ["bad_agent", "The target box rejected the agent."],
+    ["spawn_failed", "The target box could not start the worker."],
+    ["bad_start_reply", "The target box returned an invalid start receipt."],
+    ["timeout", "The target box did not confirm the launch in time."],
+    ["send_failed", "The Journal could not confirm delivery to the target box."],
+    ["managed_reservation_unconfirmed", "The target box could not confirm the reservation."],
+    ["orphaned", "The Journal restarted before the launch was confirmed."],
+    ["account_locked", "The account was locked before launch."],
+]);
+
 export function ProjectLaunchApprovals({
     approval,
     missions,
@@ -225,6 +246,11 @@ export function ProjectLaunchApprovals({
                                     {launchStates[launch.state]} {launch.grant_id} · Client #{launch.actor_device_id} ·{" "}
                                     {new Date(launch.claimed_at).toLocaleString()}
                                 </p>
+                                {typeof launch.error_code === "string" && launch.error_code && (
+                                    <p className="mj_TrackerCaption">
+                                        {launchErrors.get(launch.error_code) ?? `Launch error (${launch.error_code}).`}
+                                    </p>
+                                )}
                             </li>
                         ))}
                     </ul>

@@ -144,6 +144,7 @@ export function AgentSpawnCard({
     const targetName = asString(payload.target_name);
     const workdir = asString(payload.workdir);
     const runs = spawnRunsLabel(payload);
+    const manualApprovalReason = asString(payload.manual_approval_reason).trim();
     const resolved = outcome !== null;
     const kind = resolved ? spawnOutcomeKind(outcome) : undefined;
     const roomId = resolved ? asString(outcome.room_id) : "";
@@ -286,6 +287,12 @@ export function AgentSpawnCard({
                     <div className="mj_SpawnDetail mj_SpawnDetail_runs">
                         <span className="mj_SpawnDetail_label">Runs</span>
                         <span className="mj_SpawnDetail_value">{runs}</span>
+                    </div>
+                )}
+                {manualApprovalReason && (
+                    <div className="mj_SpawnDetail">
+                        <span className="mj_SpawnDetail_label">Approval</span>
+                        <span className="mj_SpawnDetail_value">{manualApprovalReason}</span>
                     </div>
                 )}
             </div>

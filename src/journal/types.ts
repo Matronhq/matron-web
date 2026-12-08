@@ -407,6 +407,8 @@ export interface JournalControlFrame {
     pins?: unknown;
     /** `hello_ok` and the `settings` op carry the user's journal settings (unvalidated JSON). */
     settings?: unknown;
+    /** `project_launch_approval_changed`: opaque ID of the affected project. */
+    project_id?: string;
     /** hello_ok: the user's Coordinator conversation (null for none); absent on an older journal. */
     coordinator_convo_id?: unknown;
     /** hello_ok: archive changes since the hello's `archive_since`; absent on an older journal. */
@@ -1494,6 +1496,7 @@ export interface ProjectLaunchApproval {
         actor_device_id: number;
         claimed_at: number;
         state: "claimed" | "reserved" | "started" | "failed" | "released";
+        error_code?: string | null;
     }>;
 }
 

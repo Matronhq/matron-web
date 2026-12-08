@@ -10,9 +10,16 @@ import { createRoot } from "react-dom/client";
 
 import { JournalApiError } from "../api";
 import { MatronJournalClient } from "../client";
+import { decodeServerFrame } from "../frame-decode";
 import { ProjectPage } from "../tracker/ProjectPage";
 import { ProjectsDashboard } from "../tracker/ProjectsDashboard";
-import type { ProjectLaunchApproval, ProjectLaunchProposal } from "../types";
+import type {
+    ClientState,
+    JournalControlFrame,
+    ProjectLaunchApproval,
+    ProjectLaunchProposal,
+    ServerFrame,
+} from "../types";
 import { trackerMission, trackerProject, trackerProjectDetail, trackerProjectDetailWithFeed } from "./tracker-fixtures";
 
 async function mount(element: React.ReactElement): Promise<HTMLElement> {
@@ -344,6 +351,29 @@ describe("ProjectPage launch approvals", () => {
         await act(async () => root.unmount());
     });
 
+    it("explains why a project grant launch failed or returned to manual approval", async () => {
+        const claim = {
+            mission_id: "ms_1",
+            mission_num: 1706,
+            target_device_id: 7,
+            grant_id: "grant-a",
+            actor_device_id: 4,
+            claimed_at: 4_000,
+        };
+        const container = await mount(
+            page({
+                ...initial,
+                launches: [
+                    { ...claim, spawn_id: "spawn-a", state: "failed", error_code: "bad_workdir" },
+                    { ...claim, spawn_id: "spawn-b", state: "released", error_code: "grant_runtime_mismatch" },
+                ],
+            }),
+        );
+        const history = container.querySelector('[aria-label="Launch history"]');
+        expect(history?.textContent).toContain("The workspace folder is unavailable on the target box.");
+        expect(history?.textContent).toContain("The box cannot run the approved model or effort.");
+    });
+
     it("refreshes project detail after a write and after a stale conflict", async () => {
         const client = new MatronJournalClient();
         const before = trackerProjectDetail({ launch_approval: initial });
@@ -388,6 +418,88 @@ describe("ProjectPage launch approvals", () => {
         ).resolves.toBe("Launch approvals changed. Review the current scope and try again.");
         expect(client.getSnapshot().trackerProject).toEqual(revoked);
         expect(api.project.mock.calls).toEqual([[before.project.num], [before.project.num]]);
+    });
+
+    function openProjectClient(detail = trackerProjectDetail({ launch_approval: initial })) {
+        const client = new MatronJournalClient();
+        const api = { project: jest.fn().mockResolvedValue(detail) };
+        const internals = client as unknown as {
+            state: ClientState;
+            handleFrame(frame: ServerFrame): Promise<void>;
+            handleReady(hello: JournalControlFrame): Promise<void>;
+        };
+        Object.assign(client, {
+            api,
+            state: {
+                ...client.getSnapshot(),
+                trackerProject: detail,
+                trackerView: { open: true, view: "missions", selectedProjectId: detail.project.num },
+            },
+        });
+        const frame = (projectId: unknown) =>
+            decodeServerFrame({ kind: "control", op: "project_launch_approval_changed", project_id: projectId });
+        const invalidate = async (projectId: string): Promise<void> => {
+            const decoded = frame(projectId);
+            if (!decoded.ok) throw new Error(decoded.reason);
+            await internals.handleFrame(decoded.frame);
+        };
+        return { client, api, internals, frame, invalidate, detail };
+    }
+
+    it("refreshes only the visible matching project after a valid launch approval frame", async () => {
+        const { client, api, internals, frame, invalidate, detail } = openProjectClient(
+            trackerProjectDetail({ launch_approval: { ...initial, proposals: [] } }),
+        );
+        const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 6 } });
+        api.project.mockResolvedValue(updated);
+        expect(frame(12)).toEqual({ ok: false, reason: "control:project_id" });
+        expect(frame(" ")).toEqual({ ok: false, reason: "control:project_id" });
+        await invalidate("pj_2");
+        expect(api.project).not.toHaveBeenCalled();
+        await invalidate(detail.project.id);
+        expect(api.project.mock.calls).toEqual([[detail.project.num]]);
+        expect(client.getSnapshot().trackerProject).toEqual(updated);
+        internals.state = {
+            ...internals.state,
+            trackerView: { open: true, view: "inbox", selectedItemId: 7, selectedProjectId: detail.project.num },
+        };
+        await invalidate(detail.project.id);
+        client.closeTrackerView();
+        await invalidate(detail.project.id);
+        expect(api.project).toHaveBeenCalledTimes(1);
+    });
+
+    it("rechecks a launch approval change received before a deep-linked project finishes loading", async () => {
+        const { client, api, internals, invalidate, detail } = openProjectClient();
+        const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 6 } });
+        let finish!: (value: typeof detail) => void;
+        api.project
+            .mockImplementationOnce(() => new Promise<typeof detail>((resolve) => (finish = resolve)))
+            .mockResolvedValue(updated);
+        internals.state = { ...internals.state, trackerProject: null };
+        const loading = client.loadProject(detail.project.num);
+        await invalidate("pj_2");
+        expect(api.project).toHaveBeenCalledTimes(1);
+        await invalidate(detail.project.id);
+        finish(detail);
+        await loading;
+        expect(api.project.mock.calls).toEqual([[detail.project.num], [detail.project.num]]);
+        expect(client.getSnapshot().trackerProject).toEqual(updated);
+    });
+
+    it("refreshes an open project at reconnect after missing its live invalidation", async () => {
+        const { client, api, internals, detail } = openProjectClient();
+        const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 7 } });
+        api.project.mockResolvedValue(updated);
+        Object.assign(client, {
+            database: { outbox: jest.fn().mockResolvedValue([]), cursor: jest.fn().mockResolvedValue(undefined) },
+            connection: { send: jest.fn() },
+            loadInbox: jest.fn(),
+            refreshConversations: jest.fn(),
+        });
+        await internals.handleReady({ kind: "control", op: "hello_ok" });
+        expect(api.project.mock.calls).toEqual([[detail.project.num]]);
+        expect(client.getSnapshot().trackerProject).toEqual(updated);
     });
 });
 
