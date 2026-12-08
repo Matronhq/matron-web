@@ -57,7 +57,14 @@ import { displayTitle } from "./SessionTag";
 import { getSnapshot, setTheme, subscribe, type ThemePref } from "./theme";
 import { plainToolCards, setPlainToolCards, subscribePlainToolCards } from "./step-phrases";
 import type { BoxDefaults, BoxDefaultsState, DefaultsState, Session, UserDefaultKey } from "./types";
-import { AUTO_ARCHIVE_CHOICES, autoArchiveLabel } from "./server-archive";
+
+/** The auto-archive choices offered in Settings, in days (0 = off). */
+export const AUTO_ARCHIVE_CHOICES: readonly number[] = [0, 14, 30, 90];
+
+/** "Off", "After 30 days" … for a stored value, including one this build does not offer. */
+export function autoArchiveLabel(days: number): string {
+    return days === 0 ? "Off" : `After ${days} day${days === 1 ? "" : "s"}`;
+}
 
 const APPEARANCE: ReadonlyArray<{ value: "system" | "light" | "dark"; label: string; pref: ThemePref }> = [
     { value: "system", label: "System", pref: null },
