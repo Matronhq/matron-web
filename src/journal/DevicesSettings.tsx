@@ -128,15 +128,13 @@ export function DeviceSheet({
                 ),
             ];
             if (focusable.length === 0) return;
-            const head = focusable[0];
-            const tail = focusable[focusable.length - 1];
-            const inside = focusable.includes(document.activeElement as HTMLElement);
-            if (event.shiftKey && (document.activeElement === head || !inside)) {
+            // The control Tab would leave from, and the one it wraps to (reversed for Shift+Tab).
+            const [from, to] = event.shiftKey
+                ? [focusable[0], focusable[focusable.length - 1]]
+                : [focusable[focusable.length - 1], focusable[0]];
+            if (document.activeElement === from || !focusable.includes(document.activeElement as HTMLElement)) {
                 event.preventDefault();
-                tail.focus();
-            } else if (!event.shiftKey && (document.activeElement === tail || !inside)) {
-                event.preventDefault();
-                head.focus();
+                to.focus();
             }
         };
         window.addEventListener("keydown", onKey, true);
