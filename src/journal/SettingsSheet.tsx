@@ -34,6 +34,7 @@ Please see LICENSE files in the repository root for full details.
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { usePinSuccessorHint } from "./pin-successor-hint";
 import type { MatronJournalClient } from "./client";
 import { UsersSettings } from "./AccountEmail";
 import { DevicesSettings } from "./DevicesSettings";
@@ -139,6 +140,8 @@ function choicesFor(choices: ReadonlyArray<Choice>, stored: string | null): Read
 }
 
 function NewChatDefaults({ client }: { client: MatronJournalClient }): React.ReactElement {
+    const session = useSyncExternalStore(client.subscribe, () => client.getSnapshot().session);
+    const [offerPinSuccessor, setOfferPinSuccessor] = usePinSuccessorHint(session);
     const defaults: DefaultsState | undefined = useSyncExternalStore(
         client.subscribe,
         () => client.getSnapshot().defaults,
@@ -198,6 +201,26 @@ function NewChatDefaults({ client }: { client: MatronJournalClient }): React.Rea
                     )}
                 </>
             )}
+            <div className="mj_SettingsSheet_rows">
+                <div className="mj_SettingsSheet_row mj_SettingsSheet_switchRow">
+                    <span className="mj_SettingsSheet_switchText">
+                        <span id="mj-settings-pin-successor">Offer to move pins to a new session</span>
+                        <span id="mj-settings-pin-successor-help" className="mj_SettingsSheet_help">
+                            Show a suggestion when a pinned chat has a new session.
+                        </span>
+                    </span>
+                    <button
+                        type="button"
+                        role="switch"
+                        className="mj_SettingsSheet_switch"
+                        data-setting="pin-successor-hint"
+                        aria-checked={offerPinSuccessor}
+                        aria-labelledby="mj-settings-pin-successor"
+                        aria-describedby="mj-settings-pin-successor-help"
+                        onClick={() => setOfferPinSuccessor(!offerPinSuccessor)}
+                    />
+                </div>
+            </div>
         </section>
     );
 }
