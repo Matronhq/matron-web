@@ -145,6 +145,19 @@ export default (_environment, arguments_) => {
             extensions: [".js", ".json", ".ts", ".tsx"],
         },
         optimization: {
+            splitChunks: {
+                cacheGroups: {
+                    // The inbox and chat tasks pane both render ItemRow. It is below webpack's
+                    // default size threshold, so without this they each ship a copy.
+                    itemRow: {
+                        test: /[\\/]tracker[\\/]ItemRow\.tsx$/,
+                        chunks: "async",
+                        minChunks: 2,
+                        minSize: 0,
+                        reuseExistingChunk: true,
+                    },
+                },
+            },
             // pdf.js ships pdf.worker.min.mjs already minified; re-running Terser over it breaks
             // its private fields ("Private field '#T' must be declared in an enclosing class"),
             // so exclude it. Same plugin + options as webpack's default minimizer.
