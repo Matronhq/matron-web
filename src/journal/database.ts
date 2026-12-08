@@ -568,10 +568,13 @@ export class JournalDatabase {
         if (conversation) {
             // A synced mark's lone count, with no read point known yet (a snapshot sends none), is
             // taken as the mark's own, as when a snapshot is installed with the mark known. A chat
-            // that began live knows its read point, even 0.
+            // that began live knows its read point, even 0. A count of 0 means all of it is read.
             const lone = conversation.read_up_to_seq < 0 && unreadCount === 1 && this.marked?.(conversationId);
             conversation.unread_count = unreadCount;
-            conversation.read_up_to_seq = Math.max(lone ? conversation.last_seq : conversation.read_up_to_seq, upToSeq);
+            conversation.read_up_to_seq = Math.max(
+                lone || !unreadCount ? conversation.last_seq : conversation.read_up_to_seq,
+                upToSeq,
+            );
             store.put(conversation);
         }
         await transactionDone(transaction);
