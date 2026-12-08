@@ -604,6 +604,31 @@ describe("agent_spawn answer flow", () => {
         expect(card.querySelectorAll(".mj_PromptOptions button")).toHaveLength(0);
     });
 
+    it("keeps a prerequisite-blocked request answerable in the same card", async () => {
+        const client = signedInClient({ events: [spawnCardEvent()] });
+        const answerAgentSpawn = jest
+            .spyOn(client, "answerAgentSpawn")
+            .mockRejectedValueOnce(
+                new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" }),
+            )
+            .mockResolvedValueOnce(undefined);
+        rendered = await renderClient(client);
+
+        const card = rendered.container.querySelector(".mj_PromptCard_spawn")!;
+        const approve = (): HTMLButtonElement =>
+            card.querySelector<HTMLButtonElement>(".mj_PromptOption_approve") ??
+            Array.from(card.querySelectorAll("button")).find((button) => button.textContent === "Approve")!;
+        await act(async () => approve().click());
+        expect(card.textContent).toContain("Review the project before trying again");
+        expect(card.textContent).not.toContain("Already answered or expired");
+        expect(approve().disabled).toBe(false);
+
+        await act(async () => approve().click());
+        expect(answerAgentSpawn).toHaveBeenCalledTimes(2);
+        expect(answerAgentSpawn).toHaveBeenLastCalledWith("spawn-1", "approve", expect.any(AbortSignal));
+        expect(card.textContent).toContain("Sending");
+    });
+
     it("shows the gone copy immediately on a 404 (request row no longer exists)", async () => {
         const client = signedInClient();
         jest.spyOn(client, "answerAgentSpawn").mockRejectedValue(new JournalApiError("gone", 404));

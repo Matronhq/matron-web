@@ -67,7 +67,7 @@ function spawnOutcomeCardLabel(payload: EventPayload): string {
 }
 
 export type AgentSpawnDecision = "approve" | "deny";
-type AgentSpawnLocalPhase = "idle" | "sending" | "retryable" | "needs-key" | "already-answered" | "gone";
+type AgentSpawnLocalPhase = "idle" | "sending" | "retryable" | "blocked" | "needs-key" | "already-answered" | "gone";
 
 const noopAgentSpawnAnswer = (_decision: AgentSpawnDecision, _signal?: AbortSignal): Promise<void> => Promise.resolve();
 const noopAgentSpawnOpen = (): void => undefined;
@@ -207,8 +207,9 @@ export function AgentSpawnCard({
                 // A newer attempt (retry, or another tab) has already moved the phase on —
                 // this settlement is stale and must not touch state.
                 if (!mountedRef.current || attemptId !== attemptIdRef.current) return;
-                if (error instanceof JournalApiError && error.status === 409) setLocalPhase("already-answered");
-                else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
+                if (error instanceof JournalApiError && error.status === 409) {
+                    setLocalPhase(error.body?.detail === "continuation_blocked" ? "blocked" : "already-answered");
+                } else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
                 // A spawn onto a protected box: approving it needs the user's approval key, which
                 // only the iPhone and Mac apps hold. Deny still works here.
                 else if (
@@ -238,7 +239,7 @@ export function AgentSpawnCard({
     // has answered it.
     const open = !resolved && !settled && !coordinatorAnswered;
     const pending = open && phase === "sending";
-    const retryable = open && phase === "retryable";
+    const retryable = open && (phase === "retryable" || phase === "blocked");
     const needsKey = open && phase === "needs-key";
     const gone = !resolved && !coordinatorAnswered && phase === "gone";
     // Settled with no outcome: this card's own accepted answer stands; otherwise the ask was
@@ -331,7 +332,11 @@ export function AgentSpawnCard({
             {retryable && (
                 <div className="mj_PromptResolved mj_PromptResolved_retryable">
                     <span className="mj_PromptGlyph" aria-hidden="true" />
-                    <span className="mj_Muted">Reply not confirmed — tap to retry</span>
+                    <span className="mj_Muted">
+                        {phase === "blocked"
+                            ? "This launch cannot start right now. Review the project before trying again."
+                            : "Reply not confirmed — tap to retry"}
+                    </span>
                 </div>
             )}
             {needsKey && (
