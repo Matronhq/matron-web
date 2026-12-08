@@ -118,6 +118,16 @@ describe("Settings sheet (Mac grouped form)", () => {
         expect(localStorage.getItem("matron.pinSuccessorHint:https%3A%2F%2Fchat.example:2")).toBe("false");
         await act(async () => toggle().click());
         expect(toggle().getAttribute("aria-checked")).toBe("true");
+
+        // Another tab turns it off, then clears storage: this tab follows both.
+        const key = "matron.pinSuccessorHint:https%3A%2F%2Fchat.example:2";
+        localStorage.setItem(key, "false");
+        await act(async () => window.dispatchEvent(new StorageEvent("storage", { key, newValue: "false" })));
+        expect(toggle().getAttribute("aria-checked")).toBe("false");
+        expect(hint()).toBeNull();
+        localStorage.clear();
+        await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: null })));
+        expect(toggle().getAttribute("aria-checked")).toBe("true");
     });
 
     it("opens a labelled dialog with Account, Appearance and Sign out", async () => {

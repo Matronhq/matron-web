@@ -13,7 +13,12 @@ const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
     listeners.add(listener);
-    return () => void listeners.delete(listener);
+    // Another tab changing the preference, or clearing storage, updates this tab too.
+    window.addEventListener("storage", listener);
+    return () => {
+        listeners.delete(listener);
+        window.removeEventListener("storage", listener);
+    };
 }
 
 /** A local preference, shared by Settings and the sidebar for the signed-in account. */
