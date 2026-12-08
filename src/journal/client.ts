@@ -118,6 +118,7 @@ import {
     type NewSessionOffer,
     type PendingMessage,
     type Project,
+    type ProjectLaunchApprovalWrite,
     type RecentFolder,
     rendersAsTopLevelRow,
     type RpcReply,
@@ -4413,6 +4414,26 @@ export class MatronJournalClient {
             if (this.api !== api || this.trackerProjectGen !== gen) return;
             this.patch({ projectLoadError: { id: key, message: errorMessage(error) } });
         }
+    }
+
+    public async writeTrackerProjectLaunchApproval(
+        projectId: string,
+        change: ProjectLaunchApprovalWrite,
+    ): Promise<string | null> {
+        const api = this.api;
+        if (!api) return "Not signed in.";
+        let message = null;
+        try {
+            await api.writeProjectLaunchApproval(projectId, change);
+        } catch (error) {
+            if (!(error instanceof JournalApiError) || error.status !== 409) return errorMessage(error);
+            message = "Launch approvals changed. Review the current scope and try again.";
+        }
+        const shown = this.state.trackerProject?.project;
+        if (this.api === api && shown?.id === projectId && this.state.trackerView?.selectedProjectId === shown.num) {
+            await this.loadProject(shown.num);
+        }
+        return message;
     }
 
     /** The project page's "Show more" once every loaded row of its Latest feed shows: the next page

@@ -50,6 +50,7 @@ import {
     type ProjectDetail,
     type ProjectFeedKind,
     type ProjectFeedPage,
+    type ProjectLaunchApprovalWrite,
     type UserDefaults,
     type JournalUser,
 } from "./types";
@@ -844,6 +845,13 @@ export class JournalApi {
     /** GET /projects/:id — the project with its missions, needs-you items, recent milestones and sessions by box. */
     public project(id: string | number): Promise<ProjectDetail> {
         return this.json<ProjectDetail>(`/projects/${encodeTrackerId(id)}`);
+    }
+
+    public writeProjectLaunchApproval(
+        projectId: string,
+        body: ProjectLaunchApprovalWrite,
+    ): Promise<{ ok: true; grant_id: string; version: number; duplicate?: boolean }> {
+        return this.json(`/projects/${encodeURIComponent(projectId)}/launch-approval`, { method: "POST", body });
     }
 
     /** POST /projects — a new project (the Projects home's "New project"). A blank body is left out. */

@@ -2371,6 +2371,48 @@ button.mj_TrackerCard {
     font: 400 12px/16px var(--mj-font-family-ui);
 }
 
+.mj_ProjectLaunch {
+    overflow-wrap: anywhere;
+}
+
+.mj_ProjectLaunch_list {
+    display: grid;
+    gap: 12px;
+    margin: 0 0 4px;
+    padding: 0;
+    list-style: none;
+}
+
+.mj_ProjectLaunch_list > li {
+    min-width: 0;
+    padding: 8px 0;
+    border-top: 1px solid rgb(128 128 128 / 0.12);
+}
+
+.mj_ProjectLaunch_choice {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-weight: 600;
+}
+
+.mj_ProjectLaunch_scope {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 12px;
+    margin: 8px 0 0;
+    font: var(--mj-font-body-sm-regular);
+}
+
+.mj_ProjectLaunch_scope dt {
+    color: var(--mj-color-text-secondary);
+}
+
+.mj_ProjectLaunch_scope dd {
+    margin: 0;
+    white-space: pre-wrap;
+}
+
 /* The pulse line under the title: mission counts with their dots, then the sessions clause. */
 .mj_ProjectPulse {
     display: flex;

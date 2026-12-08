@@ -1456,6 +1456,51 @@ export interface ProjectFileRow {
     posted_at?: number | null;
 }
 
+export interface ProjectLaunchSelection {
+    mission_id: string;
+    target_device_id: number;
+    revision: number;
+}
+
+export interface ProjectLaunchProposal extends ProjectLaunchSelection {
+    mission_num: number;
+    target_name: string;
+    workdir: string;
+    task: string;
+    topic: string;
+    agent: string | null;
+    model: string;
+    effort: string;
+    link: boolean;
+    eligible?: boolean;
+    ineligible_reason?: string;
+}
+
+export interface ProjectLaunchApproval {
+    version: number;
+    proposals: ProjectLaunchProposal[];
+    grant: {
+        id: string;
+        actor_device_id: number;
+        created_at: number;
+        entries: ProjectLaunchProposal[];
+    } | null;
+    launches: Array<{
+        spawn_id: string;
+        mission_id: string;
+        mission_num: number;
+        target_device_id: number;
+        grant_id: string;
+        actor_device_id: number;
+        claimed_at: number;
+        state: "claimed" | "reserved" | "started" | "failed" | "released";
+    }>;
+}
+
+export type ProjectLaunchApprovalWrite =
+    | { op: "create"; version: number; idempotency_key: string; entries: ProjectLaunchSelection[] }
+    | { op: "revoke"; version: number; grant_id: string };
+
 /** `GET /projects/:id`. The three roll-up pages come from a journal with Projects view v2; an
  *  older one sends none of them. */
 export interface ProjectDetail {
@@ -1467,6 +1512,7 @@ export interface ProjectDetail {
     decisions?: ProjectFeedPage<ProjectDecisionRow>;
     files?: ProjectFeedPage<ProjectFileRow>;
     milestones?: ProjectFeedPage<Milestone & { mission_num: number | null }>;
+    launch_approval?: ProjectLaunchApproval;
     /** Set when the asked-for project was merged: this detail is the project it went into. */
     merged_from?: { id: string; num: number };
 }

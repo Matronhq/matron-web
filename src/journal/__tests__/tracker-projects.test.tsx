@@ -8,8 +8,11 @@ Please see LICENSE files in the repository root for full details.
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
+import { JournalApiError } from "../api";
+import { MatronJournalClient } from "../client";
 import { ProjectPage } from "../tracker/ProjectPage";
 import { ProjectsDashboard } from "../tracker/ProjectsDashboard";
+import type { ProjectLaunchApproval, ProjectLaunchProposal } from "../types";
 import { trackerMission, trackerProject, trackerProjectDetail, trackerProjectDetailWithFeed } from "./tracker-fixtures";
 
 async function mount(element: React.ReactElement): Promise<HTMLElement> {
@@ -204,6 +207,187 @@ describe("ProjectsDashboard", () => {
     it("shows an empty state", async () => {
         const container = await mount(<ProjectsDashboard projects={[]} onOpenProject={jest.fn()} />);
         expect(container.querySelector(".mj_TrackerEmpty_title")?.textContent).toBe("No projects yet");
+    });
+});
+
+describe("ProjectPage launch approvals", () => {
+    const launch: ProjectLaunchProposal = {
+        mission_id: "ms_1",
+        mission_num: 1706,
+        target_device_id: 7,
+        revision: 3,
+        target_name: "box-a",
+        workdir: "/work/demo",
+        task: "Run the fixture with --quiet",
+        topic: "Fixture run",
+        agent: "codex",
+        model: "fixture-model",
+        effort: "high",
+        link: false,
+        eligible: true,
+    };
+
+    function page(approval: ProjectLaunchApproval | undefined, write = jest.fn().mockResolvedValue(null)) {
+        return (
+            <ProjectPage
+                detail={trackerProjectDetail({ launch_approval: approval })}
+                onBack={jest.fn()}
+                onOpenMission={jest.fn()}
+                onOpenItem={jest.fn()}
+                onWriteLaunchApproval={write}
+            />
+        );
+    }
+
+    const button = (container: HTMLElement, label: string): HTMLButtonElement =>
+        [...container.querySelectorAll("button")].find((button) => button.textContent === label)!;
+    const click = async (target: HTMLElement): Promise<void> => act(async () => target.click());
+    const initial = { version: 5, proposals: [launch], grant: null, launches: [] };
+
+    it("keeps the controls absent when the Journal omits the optional field", async () => {
+        const container = await mount(page(undefined));
+        expect(container.querySelector(".mj_ProjectLaunch")).toBeNull();
+    });
+
+    it("shows exact scope and posts only the explicitly selected eligible pairs", async () => {
+        const write = jest.fn().mockResolvedValue(null);
+        const container = await mount(
+            page(
+                {
+                    ...initial,
+                    proposals: [
+                        launch,
+                        { ...launch, target_device_id: 8, target_name: "box-b", link: true },
+                        {
+                            ...launch,
+                            target_device_id: 9,
+                            target_name: "box-c",
+                            eligible: false,
+                            ineligible_reason: "user_only",
+                        },
+                    ],
+                },
+                write,
+            ),
+        );
+        const section = container.querySelector(".mj_ProjectLaunch")!;
+        expect(section.textContent).toContain("box-a (#7)");
+        expect(section.textContent).toContain("/work/demo");
+        expect(section.textContent).toContain("Run the fixture with --quiet");
+        expect(section.textContent).toContain("fixture-model");
+        expect(section.textContent).toContain("Linked launch · Manual approval");
+        expect(section.textContent).toContain("Device requires your approval · Manual approval");
+        const [eligible, linked, userOnly] = section.querySelectorAll<HTMLInputElement>("input");
+        expect(eligible.checked).toBe(false);
+        expect(linked.disabled).toBe(true);
+        expect(userOnly.disabled).toBe(true);
+        const approve = button(container, "Pre-approve selected launches");
+        expect(approve.disabled).toBe(true);
+        await click(eligible);
+        await click(approve);
+        expect(write).toHaveBeenCalledWith("pj_1", {
+            op: "create",
+            version: 5,
+            idempotency_key: expect.any(String),
+            entries: [{ mission_id: "ms_1", target_device_id: 7, revision: 3 }],
+        });
+    });
+
+    it("clears the choice on a newer version and keeps the key on an unchanged retry", async () => {
+        const write = jest.fn().mockResolvedValue("Offline");
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        await act(async () => root.render(page(initial, write)));
+        const approve = button(container, "Pre-approve selected launches");
+        await click(container.querySelector<HTMLInputElement>(".mj_ProjectLaunch input")!);
+        await click(approve);
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe("Offline");
+        await click(approve);
+        expect(write.mock.calls[0][1].idempotency_key).toBe(write.mock.calls[1][1].idempotency_key);
+
+        await act(async () => root.render(page({ ...initial, version: 6 }, write)));
+        expect(approve.disabled).toBe(true);
+        await click(container.querySelector<HTMLInputElement>(".mj_ProjectLaunch input")!);
+        await click(approve);
+        expect(write.mock.calls[2][1].version).toBe(6);
+        expect(write.mock.calls[2][1].idempotency_key).not.toBe(write.mock.calls[1][1].idempotency_key);
+        await act(async () => root.unmount());
+    });
+
+    it("revokes the exact saved grant and keeps attribution after the grant is gone", async () => {
+        const write = jest.fn().mockResolvedValue(null);
+        const launches: ProjectLaunchApproval["launches"] = [
+            {
+                spawn_id: "spawn-a",
+                mission_id: "ms_1",
+                mission_num: 1706,
+                target_device_id: 7,
+                grant_id: "grant-a",
+                actor_device_id: 4,
+                claimed_at: 4_000,
+                state: "started",
+            },
+        ];
+        const grant = { id: "grant-b", actor_device_id: 5, created_at: 6_000, entries: [launch] };
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        await act(async () => root.render(page({ ...initial, grant, launches }, write)));
+        expect(container.textContent).toContain("Grant grant-b · Approved by client #5");
+        expect(container.textContent).toContain("Started with project grant grant-a · Client #4");
+        await click(button(container, "Revoke grant"));
+        expect(write).toHaveBeenCalledWith("pj_1", { op: "revoke", version: 5, grant_id: "grant-b" });
+        await act(async () => root.render(page({ ...initial, version: 6, launches }, write)));
+        expect(container.textContent).not.toContain("Saved grant");
+        expect(container.textContent).toContain("Started with project grant grant-a · Client #4");
+        await act(async () => root.unmount());
+    });
+
+    it("refreshes project detail after a write and after a stale conflict", async () => {
+        const client = new MatronJournalClient();
+        const before = trackerProjectDetail({ launch_approval: initial });
+        const saved = trackerProjectDetail({
+            launch_approval: {
+                ...initial,
+                version: 6,
+                grant: { id: "grant-a", actor_device_id: 4, created_at: 4_000, entries: [launch] },
+            },
+        });
+        const revoked = trackerProjectDetail({ launch_approval: { ...initial, version: 7 } });
+        const api = {
+            project: jest.fn().mockResolvedValueOnce(saved).mockResolvedValueOnce(revoked),
+            writeProjectLaunchApproval: jest
+                .fn()
+                .mockResolvedValueOnce({ ok: true, grant_id: "grant-a", version: 6 })
+                .mockRejectedValueOnce(new JournalApiError("stale", 409)),
+        };
+        Object.assign(client, {
+            api,
+            state: {
+                ...client.getSnapshot(),
+                trackerProject: before,
+                trackerView: { open: true, view: "missions", selectedProjectId: before.project.num },
+            },
+        });
+        await expect(
+            client.writeTrackerProjectLaunchApproval(before.project.id, {
+                op: "create",
+                version: 5,
+                idempotency_key: "test-key",
+                entries: [{ mission_id: "ms_1", target_device_id: 7, revision: 3 }],
+            }),
+        ).resolves.toBeNull();
+        expect(client.getSnapshot().trackerProject).toEqual(saved);
+        await expect(
+            client.writeTrackerProjectLaunchApproval(before.project.id, {
+                op: "revoke",
+                version: 6,
+                grant_id: "grant-a",
+            }),
+        ).resolves.toBe("Launch approvals changed. Review the current scope and try again.");
+        expect(client.getSnapshot().trackerProject).toEqual(revoked);
+        expect(api.project.mock.calls).toEqual([[before.project.num], [before.project.num]]);
     });
 });
 
