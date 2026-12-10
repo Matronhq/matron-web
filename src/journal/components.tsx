@@ -260,6 +260,10 @@ import {
     type DeviceDTO,
     displaySender,
     eventSnippet,
+    applySpawnManualFallback,
+    readSpawnManualFallbacks,
+    spawnFallbackKey,
+    type SpawnManualFallback,
     type EventPayload,
     type FileKind,
     fileKindFromMime,
@@ -5406,6 +5410,7 @@ function isSuppressedTrackerEvent(event: JournalEvent): boolean {
 }
 
 const EMPTY_SPAWN_OUTCOMES: ReadonlyMap<string, EventPayload> = new Map();
+const EMPTY_SPAWN_FALLBACKS: ReadonlyMap<string, SpawnManualFallback> = new Map();
 const EMPTY_AGENT_CHAT_RESOLUTIONS: ReadonlyMap<string, AgentChatResolution> = new Map();
 const EMPTY_COORDINATOR_DECISIONS: ReadonlyMap<string, CoordinatorDecision> = new Map();
 
@@ -5451,6 +5456,7 @@ export function EventContent({
     event,
     answeredPromptReplies,
     spawnOutcomes = EMPTY_SPAWN_OUTCOMES,
+    spawnFallbacks = EMPTY_SPAWN_FALLBACKS,
     agentChatResolutions = EMPTY_AGENT_CHAT_RESOLUTIONS,
     coordinatorDecisions = EMPTY_COORDINATOR_DECISIONS,
     itemCards = EMPTY_ITEM_CARD_FOLD,
@@ -5461,6 +5467,7 @@ export function EventContent({
     event: JournalEvent;
     answeredPromptReplies: ReadonlyMap<string, { choice?: string }>;
     spawnOutcomes?: ReadonlyMap<string, EventPayload>;
+    spawnFallbacks?: ReadonlyMap<string, SpawnManualFallback>;
     agentChatResolutions?: ReadonlyMap<string, AgentChatResolution>;
     /** The Coordinator's answers, keyed by card (readCoordinatorDecisions). */
     coordinatorDecisions?: ReadonlyMap<string, CoordinatorDecision>;
@@ -5571,10 +5578,12 @@ export function EventContent({
                 // bridge doesn't listen on for spawns — the buttons would be dead. Render the
                 // spawn card read-only instead so the request is visible but not tappable.
                 const answerable = isAnswerableAgentSpawn(event.payload);
+                const update = spawnFallbacks.get(spawnFallbackKey(event.convo_id, requestId));
+                const fallback = update && update.seq > event.seq ? update : undefined;
                 return (
                     <AgentSpawnCard
-                        key={`${event.convo_id}:${event.seq}`}
-                        event={event}
+                        key={`${event.convo_id}:${event.seq}:${fallback?.seq ?? ""}`}
+                        event={applySpawnManualFallback(event, fallback)}
                         outcome={(requestId ? spawnOutcomes.get(requestId) : undefined) ?? null}
                         coordinatorDecision={coordinatorDecisions.get(agentChatCardKey(event))}
                         isReadOnly={isReadOnly || !answerable}
@@ -5704,6 +5713,7 @@ function EventRow({
     event,
     answeredPromptReplies,
     spawnOutcomes,
+    spawnFallbacks,
     agentChatResolutions,
     coordinatorDecisions,
     itemCards,
@@ -5718,6 +5728,7 @@ function EventRow({
     event: JournalEvent;
     answeredPromptReplies: ReadonlyMap<string, { choice?: string }>;
     spawnOutcomes?: ReadonlyMap<string, EventPayload>;
+    spawnFallbacks?: ReadonlyMap<string, SpawnManualFallback>;
     agentChatResolutions?: ReadonlyMap<string, AgentChatResolution>;
     coordinatorDecisions?: ReadonlyMap<string, CoordinatorDecision>;
     itemCards?: ItemCardFold;
@@ -5786,6 +5797,7 @@ function EventRow({
                             event={event}
                             answeredPromptReplies={answeredPromptReplies}
                             spawnOutcomes={spawnOutcomes}
+                            spawnFallbacks={spawnFallbacks}
                             agentChatResolutions={agentChatResolutions}
                             coordinatorDecisions={coordinatorDecisions}
                             itemCards={itemCards}
@@ -6318,6 +6330,7 @@ function Timeline({
         }
         return outcomes;
     }, [state.events]);
+    const spawnFallbacks = useMemo(() => readSpawnManualFallbacks(state.events), [state.events]);
     // Agent-chat cards settled by the timeline itself (the consent item's closing marker): a
     // decision made on another device, or the ask lapsing.
     const agentChatResolutions = useMemo(() => readAgentChatResolutions(state.events), [state.events]);
@@ -6673,6 +6686,7 @@ function Timeline({
                                     event={row.event}
                                     answeredPromptReplies={answeredPromptReplies}
                                     spawnOutcomes={spawnOutcomes}
+                                    spawnFallbacks={spawnFallbacks}
                                     agentChatResolutions={agentChatResolutions}
                                     coordinatorDecisions={coordinatorDecisions}
                                     itemCards={itemCards}
@@ -7836,6 +7850,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
             spawnOutcomes.set(event.payload.request_id, event.payload);
         }
     }
+    const spawnFallbacks = readSpawnManualFallbacks(events);
     const itemCards = foldItemCards(events);
     const agentChatResolutions = readAgentChatResolutions(events);
     const coordinatorDecisions = readCoordinatorDecisions(events);
@@ -7858,6 +7873,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
                     event={event}
                     answeredPromptReplies={answeredPromptReplies}
                     spawnOutcomes={spawnOutcomes}
+                    spawnFallbacks={spawnFallbacks}
                     agentChatResolutions={agentChatResolutions}
                     coordinatorDecisions={coordinatorDecisions}
                     itemCards={itemCards}

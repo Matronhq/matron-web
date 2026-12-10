@@ -303,6 +303,11 @@ export function TrackerPane({
                             projects={state.projects}
                             onMerge={(projectId, intoId) => client.mergeTrackerProject(projectId, intoId)}
                             onMoveMission={moveMission}
+                            onWriteLaunchApproval={
+                                state.projectLoadError?.id === String(selectedProjectId)
+                                    ? undefined
+                                    : (projectId, change) => client.writeTrackerProjectLaunchApproval(projectId, change)
+                            }
                         />
                     </>
                 );
