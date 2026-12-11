@@ -39,6 +39,9 @@ import { SearchIcon } from "../icons";
 import type { InboxDone, TrackerItem } from "../types";
 import { itemOriginTitle, needsUser } from "./format";
 import { ItemRow } from "./ItemRow";
+import { InboxContextFilter } from "./InboxContextFilter";
+import { ALL, UNCLASSIFIED, contextChoice, inboxContext } from "./inbox-context";
+import { validContext } from "./list-validation";
 
 type InboxFilter = "needs-you" | "all-open" | "done" | "spare";
 
@@ -140,7 +143,46 @@ export function ItemsInbox({
 
     // Keyed on the conversation list itself, not the client: the client replaces the list when a
     // conversation is renamed or loaded, and the rows must pick that up without a remount.
-    const conversations = client.getSnapshot().conversations;
+    const { conversations, session, inboxPeople } = client.getSnapshot();
+    const storageKey = session ? `matron.inbox-context.${session.serverUrl}.${session.userId}` : undefined;
+    const [picked, setPicked] = useState(() => {
+        try {
+            return (storageKey && localStorage.getItem(storageKey)) || ALL;
+        } catch {
+            return ALL;
+        }
+    });
+    const [chooserOpen, setChooserOpen] = useState(false);
+    const contextWanted = chooserOpen || picked !== ALL;
+    useEffect(() => {
+        client.setInboxContextWanted(contextWanted);
+        return () => client.setInboxContextWanted(false);
+    }, [client, contextWanted]);
+    const choose = useCallback(
+        (key: string) => {
+            setPicked(key);
+            try {
+                if (storageKey) localStorage.setItem(storageKey, key);
+            } catch {
+                // Storage can be unavailable; this is only a display preference.
+            }
+        },
+        [storageKey],
+    );
+    const context = useMemo(
+        () =>
+            inboxPeople && validContext(inboxPeople)
+                ? inboxContext(inboxPeople, inboxPeople.missions, inboxPeople.projects)
+                : null,
+        [inboxPeople],
+    );
+    const valid = !!context && (picked === ALL || picked === UNCLASSIFIED || !!contextChoice(context, picked));
+    const selection = valid ? picked : ALL;
+    useEffect(() => {
+        // A missing bucket after a successful refresh is no longer a valid selection. A failed
+        // refresh merely displays All until the metadata is available again.
+        if (context && !valid) choose(ALL);
+    }, [context, valid, choose]);
     const originTitles = useMemo(() => {
         const map = new Map<string, string>();
         for (const convo of conversations) map.set(convo.id, convo.title.trim() || convo.id);
@@ -155,14 +197,44 @@ export function ItemsInbox({
     const originTitle = (item: TrackerItem): string =>
         originTitles.get(item.origin_convo_id) ?? itemOriginTitle(item) ?? "Another chat";
 
-    const tabItems = useMemo(() => {
-        if (filter === "done") return done?.items ?? [];
-        if (filter === "spare") return spareAllowanceBacklog(items);
-        if (filter === "needs-you") {
-            return items.filter(needsUser).sort((a, b) => b.updated_at - a.updated_at);
+    const tabs = useMemo(
+        () => ({
+            "needs-you": items.filter(needsUser).sort((a, b) => b.updated_at - a.updated_at),
+            "all-open": items.filter((item) => item.state === "open").sort((a, b) => b.updated_at - a.updated_at),
+            done: done?.items ?? [],
+            spare: spareAllowanceBacklog(items),
+        }),
+        [items, done?.items],
+    );
+    const reasons = useMemo(() => {
+        const map = new Map<TrackerItem, Map<string, string>>();
+        if (context) {
+            for (const item of [...items, ...(done?.items ?? [])]) map.set(item, context.classify(item));
         }
-        return items.filter((item) => item.state === "open").sort((a, b) => b.updated_at - a.updated_at);
-    }, [items, done, filter]);
+        return map;
+    }, [items, done?.items, context]);
+    const matches = (item: TrackerItem): boolean => selection === ALL || !!reasons.get(item)?.has(selection);
+    const filtered = useMemo(
+        () => ({
+            "needs-you": tabs["needs-you"].filter(matches),
+            "all-open": tabs["all-open"].filter(matches),
+            done: tabs.done.filter(matches),
+            spare: tabs.spare.filter(matches),
+        }),
+        [tabs, selection, reasons],
+    );
+    const tabItems = filtered[filter];
+    // Choice counts describe the current tab before the context filter, not the subset already
+    // selected. A row can contribute to more than one choice but only once to All.
+    const choiceCounts = useMemo(() => {
+        const map = new Map<string, number>([[ALL, tabs[filter].length]]);
+        for (const item of tabs[filter]) {
+            for (const key of reasons.get(item)?.keys() ?? []) map.set(key, (map.get(key) ?? 0) + 1);
+        }
+        return map;
+    }, [tabs, filter, reasons]);
+    const doneKnown = !!done?.loaded;
+    const doneCount = doneKnown ? `${filtered.done.length}${done?.nextCursor ? "+" : ""}` : "—";
     // The field shows each key at once; the list follows the deferred query, so filtering and
     // redrawing rows never hold up typing.
     const deferredQuery = useDeferredValue(query);
@@ -176,6 +248,9 @@ export function ItemsInbox({
 
     return (
         <div className="mj_TrackerList">
+            <h2 className="mj_TrackerInboxTitle">
+                For you <span>{filtered["needs-you"].length}</span>
+            </h2>
             <div className="mj_ConversationSearch mj_TrackerInboxSearch" role="search">
                 <label className="mj_ConversationSearch_inputWrapper mj_noTextInput" htmlFor="for-you-search-input">
                     <SearchIcon aria-hidden />
@@ -198,44 +273,30 @@ export function ItemsInbox({
                         maxLength={256}
                     />
                 </label>
+                <InboxContextFilter
+                    context={context}
+                    selection={selection}
+                    counts={filter === "done" && !doneKnown ? null : choiceCounts}
+                    partial={filter === "done" && !!done?.nextCursor}
+                    onSelect={choose}
+                    open={chooserOpen}
+                    setOpen={setChooserOpen}
+                />
             </div>
             <div className="mj_TrackerInboxToggle" role="tablist" aria-label="Inbox filter">
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === "needs-you"}
-                    className={`mj_TrackerToggleTab${filter === "needs-you" ? " mj_TrackerToggleTab_active" : ""}`}
-                    onClick={() => setFilter("needs-you")}
-                >
-                    Needs you
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === "all-open"}
-                    className={`mj_TrackerToggleTab${filter === "all-open" ? " mj_TrackerToggleTab_active" : ""}`}
-                    onClick={() => setFilter("all-open")}
-                >
-                    All open
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === "done"}
-                    className={`mj_TrackerToggleTab${filter === "done" ? " mj_TrackerToggleTab_active" : ""}`}
-                    onClick={() => setFilter("done")}
-                >
-                    Done
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filter === "spare"}
-                    className={`mj_TrackerToggleTab${filter === "spare" ? " mj_TrackerToggleTab_active" : ""}`}
-                    onClick={() => setFilter("spare")}
-                >
-                    Spare allowance
-                </button>
+                {(["needs-you", "all-open", "done", "spare"] as const).map((tab, i) => (
+                    <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        aria-selected={filter === tab}
+                        className={`mj_TrackerToggleTab${filter === tab ? " mj_TrackerToggleTab_active" : ""}`}
+                        onClick={() => setFilter(tab)}
+                    >
+                        {["Needs you", "All open", "Done", "Spare allowance"][i]}{" "}
+                        <span className="mj_TrackerTabCount">{tab === "done" ? doneCount : filtered[tab].length}</span>
+                    </button>
+                ))}
             </div>
 
             {filter === "done" && done?.error ? (
@@ -249,6 +310,13 @@ export function ItemsInbox({
                     <div className="mj_TrackerEmpty">
                         <p className="mj_TrackerEmpty_title">No matches</p>
                         <p className="mj_TrackerEmpty_hint">Nothing in this list matches your search.</p>
+                    </div>
+                ) : selection !== ALL && (tabs[filter].length > 0 || (filter === "done" && done?.nextCursor)) ? (
+                    <div className="mj_TrackerEmpty">
+                        <p className="mj_TrackerEmpty_title">No items in this filter</p>
+                        <button type="button" className="mj_TrackerTextButton" onClick={() => choose(ALL)}>
+                            Show all
+                        </button>
                     </div>
                 ) : filter === "needs-you" ? (
                     <div className="mj_TrackerEmpty">
@@ -298,20 +366,21 @@ export function ItemsInbox({
                             seenBusy={seenBusy.has(item.num)}
                             onAnswer={onAnswer}
                             answerBusy={answerBusy.has(item.num)}
+                            contextReason={reasons.get(item)?.get(selection)}
                         />
                     ))}
-                    {filter === "done" && done?.nextCursor ? (
-                        <button
-                            type="button"
-                            className="mj_TrackerShowMore"
-                            disabled={done.loading}
-                            onClick={() => void client.loadMoreInboxDone()}
-                        >
-                            {done.loading ? "Loading…" : "Show more"}
-                        </button>
-                    ) : null}
                 </section>
             )}
+            {filter === "done" && done?.nextCursor ? (
+                <button
+                    type="button"
+                    className="mj_TrackerShowMore"
+                    disabled={done.loading}
+                    onClick={() => void client.loadMoreInboxDone()}
+                >
+                    {done.loading ? "Loading…" : "Show more"}
+                </button>
+            ) : null}
             {searching && onSearchEverything ? (
                 <button
                     type="button"
