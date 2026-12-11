@@ -32,6 +32,7 @@ import type {
     JournalEvent,
     Session,
 } from "../../../src/journal/types";
+import { expectPopoverTapAndMouseToggle } from "./popover-test-utils";
 
 jest.mock("../../../res/matron-logo-simple.svg", () => "matron-logo.svg");
 
@@ -304,6 +305,20 @@ describe("chat header mission chip", () => {
         );
         expect(container.innerHTML).toBe("");
         await act(async () => root.unmount());
+    });
+
+    it("guards a touch-opened mission chip without blocking fast mouse toggles", async () => {
+        const client = { openTrackerMission: jest.fn() } as unknown as MatronJournalClient;
+        const { container, root } = await render(
+            React.createElement(MissionChip, { client, conversation: CONVERSATION, links: [CURRENT] }),
+        );
+        try {
+            await expectPopoverTapAndMouseToggle(
+                container.querySelector<HTMLButtonElement>(".mj_MissionChip_trigger")!,
+            );
+        } finally {
+            await act(async () => root.unmount());
+        }
     });
 });
 

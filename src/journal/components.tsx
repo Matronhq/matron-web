@@ -166,7 +166,7 @@ import {
 } from "./room-sender";
 import { notificationsFor, unreadTotal as countUnread } from "./notifications";
 import { ConvoNotifyBell, OverflowRoomsAndNotify, RoomsControl } from "./ChatHeaderRooms";
-import { useDismissablePopover } from "./use-dismissable-popover";
+import { useDismissablePopover, useHeaderMenu } from "./use-dismissable-popover";
 import { useFocusTrap } from "./use-focus-trap";
 import { displayTitle, TaggedTitle } from "./SessionTag";
 import { groupByDay } from "./sidebar-groups";
@@ -3064,11 +3064,7 @@ function HeaderDisclosure({
         setHoverOpen(false);
         setPinned(false);
     }, []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    // Move focus into the panel ONLY for click/keyboard activation — never on hover.
-    useLayoutEffect(() => {
-        if (pinned) panelRef.current?.focus();
-    }, [pinned]);
+    const { openingProps, onBlur } = useDismissablePopover(open, close, { openerRef, panelRef }, setPinned, pinned);
     // If this disclosure unmounts (its band exited) while pinned — focus is inside
     // it — restore focus to the stable header before the browser drops it to <body>.
     const pinnedRef = useRef(pinned);
@@ -3084,20 +3080,16 @@ function HeaderDisclosure({
             className={className}
             onMouseEnter={() => setHoverOpen(true)}
             onMouseLeave={() => setHoverOpen(false)}
-            onBlur={(event) => {
-                // Focus left the whole disclosure (tabbed away) → unpin + close.
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
+            onBlur={onBlur}
         >
             {before}
             <button
-                ref={openerRef}
                 type="button"
                 className={triggerClassName}
                 aria-label={label}
                 aria-expanded={open}
                 aria-controls={popoverId}
-                onClick={() => setPinned((value) => !value)}
+                {...openingProps}
             >
                 {trigger}
             </button>
@@ -3292,9 +3284,6 @@ export function HeaderShell({
     );
 }
 
-// The items a header menu's arrow keys walk: actions, and the level choices' radio items.
-const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemradio"]';
-
 // Header "⋯" overflow: the selected conversation's actions (same set as the sidebar
 // row menu), opened by click only (never hover — these mutate state).
 function HeaderOverflowMenu({
@@ -3310,18 +3299,11 @@ function HeaderOverflowMenu({
      *  runs the choice and gives focus back to the ⋯ button. */
     extras?: (pick: (run: () => void) => void) => React.ReactNode;
 }): React.ReactElement {
-    const [open, setOpen] = useState(false);
-    const openerRef = useRef<HTMLButtonElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
+    const { open, close, openerRef, openingProps, panelProps, onBlur } = useHeaderMenu();
     // Pending rAF id for the post-action focus restore; cancelled before re-scheduling and on
     // unmount so a stale callback can never fire against a torn-down tree (mirrors the sidebar
     // menu's restoreFocusAfterMenuAction).
     const restoreFrameRef = useRef<number | undefined>(undefined);
-    const close = useCallback(() => setOpen(false), []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    useLayoutEffect(() => {
-        if (open) panelRef.current?.querySelector<HTMLElement>(MENU_ITEM_SELECTOR)?.focus();
-    }, [open]);
     useEffect(
         () => () => {
             cancelAnimationFrame(restoreFrameRef.current as number);
@@ -3367,21 +3349,14 @@ function HeaderOverflowMenu({
     };
 
     return (
-        <div
-            className="mj_HeaderOverflow"
-            onBlur={(event) => {
-                // Tab / Shift+Tab out of the menu closes it (focus left the whole control).
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
-        >
+        <div className="mj_HeaderOverflow" onBlur={onBlur}>
             <button
-                ref={openerRef}
                 type="button"
                 className="mj_IconButton mj_HeaderOverflowTrigger"
                 aria-label="Conversation actions"
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 <KebabIcon aria-hidden />
             </button>
@@ -3389,27 +3364,7 @@ function HeaderOverflowMenu({
                 <div
                     className={`mj_HeaderMenu mj_ConversationMenu${extras ? " mj_ConversationMenu_withSections" : ""}`}
                     role="menu"
-                    ref={panelRef}
-                    onKeyDown={(event) => {
-                        const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
-                        const currentIndex = items.findIndex((item) => item === document.activeElement);
-                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                            event.preventDefault();
-                            const direction = event.key === "ArrowDown" ? 1 : -1;
-                            const nextIndex =
-                                currentIndex === -1
-                                    ? event.key === "ArrowDown"
-                                        ? 0
-                                        : items.length - 1
-                                    : (currentIndex + direction + items.length) % items.length;
-                            items[nextIndex]?.focus();
-                        } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            close();
-                            openerRef.current?.focus();
-                        }
-                    }}
+                    {...panelProps}
                 >
                     {extras?.(act)}
                     {showBrowserRow && (
@@ -3610,14 +3565,7 @@ export function MissionChip({
     conversation: Conversation;
     links: readonly ConversationMissionLink[];
 }): React.ReactElement | null {
-    const [open, setOpen] = useState(false);
-    const openerRef = useRef<HTMLButtonElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
-    const close = useCallback(() => setOpen(false), []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    useLayoutEffect(() => {
-        if (open) panelRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    }, [open]);
+    const { open, close, openerRef, openingProps, panelProps, onBlur } = useHeaderMenu();
 
     const label = chipLabel(links, conversation.title);
     const fit = useChipFit(openerRef, label?.name ?? null);
@@ -3642,19 +3590,16 @@ export function MissionChip({
         <div
             className={`mj_MissionChip${fit.minWidth == null ? " mj_MissionChip_hidden" : ""}`}
             style={fit.minWidth != null ? { minWidth: fit.minWidth } : undefined}
-            onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
+            onBlur={onBlur}
         >
             <button
-                ref={openerRef}
                 type="button"
                 className={`mj_MissionChip_trigger${headline.current ? " mj_MissionChip_trigger_current" : ""}`}
                 aria-label={accessible}
                 title="Every mission this conversation worked on"
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 <ProjectsIcon className="mj_MissionChip_flag" aria-hidden="true" />
                 <span className="mj_MissionChip_num">{label.number}</span>
@@ -3666,34 +3611,7 @@ export function MissionChip({
                 <ChevronDownIcon className="mj_MissionChip_chevron" aria-hidden="true" />
             </button>
             {open && (
-                <div
-                    className="mj_HeaderMenu mj_MissionMenu"
-                    role="menu"
-                    aria-label="Missions"
-                    ref={panelRef}
-                    onKeyDown={(event) => {
-                        const items = Array.from(
-                            event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-                        );
-                        const index = items.findIndex((item) => item === document.activeElement);
-                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                            event.preventDefault();
-                            const step = event.key === "ArrowDown" ? 1 : -1;
-                            const next =
-                                index === -1
-                                    ? step === 1
-                                        ? 0
-                                        : items.length - 1
-                                    : (index + step + items.length) % items.length;
-                            items[next]?.focus();
-                        } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            close();
-                            openerRef.current?.focus();
-                        }
-                    }}
-                >
+                <div className="mj_HeaderMenu mj_MissionMenu" role="menu" aria-label="Missions" {...panelProps}>
                     {groups.map(([groupLabel, rows]) =>
                         rows.length === 0 ? null : (
                             <div key={groupLabel} className="mj_MissionMenu_group" role="group" aria-label={groupLabel}>
