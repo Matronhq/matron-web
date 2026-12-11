@@ -65,7 +65,7 @@ import {
 } from "./client";
 import { copyText } from "./clipboard";
 import { type DraftStore, makeDraftStore } from "./composer-drafts";
-import { isImeComposing, isSendKey, useAutoGrow } from "./composer-input";
+import { isImeComposing, isSendKey, useAutoGrow, useComposerEnterKeyHint } from "./composer-input";
 import { SentMessageHistory } from "./sent-history";
 import { chipHeadline, chipLabel, isEarlierLink, linkLine, missionSections } from "./conversation-missions";
 import { type RowContextMenu, useRowContextMenu } from "./context-menu";
@@ -7213,6 +7213,7 @@ function Composer({
     const resizeAfterRecall = useRef(false);
     // Size the box to its content for every body change: typing, a restored draft, a recalled line.
     const textareaRef = useAutoGrow(textarea, body);
+    const enterKeyHint = useComposerEnterKeyHint();
     useLayoutEffect(() => {
         if (!resizeAfterRecall.current || !textarea.current) return;
         resizeAfterRecall.current = false;
@@ -7346,6 +7347,7 @@ function Composer({
                                     className="mj_ComposerInput_input"
                                     ref={textareaRef}
                                     rows={1}
+                                    enterKeyHint={enterKeyHint}
                                     value={body}
                                     onBlur={flushDraft}
                                     onChange={(event) => {
@@ -7363,20 +7365,23 @@ function Composer({
                                         // (in a draft it moves the caret).
                                         // Plain arrows only: with a modifier they keep their usual
                                         // caret and selection meaning (the desktop app's moveUp:/moveDown:).
-                                        const plainArrow =
-                                            (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                                        const arrowStep =
+                                            event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+                                        if (
+                                            convoId &&
+                                            arrowStep &&
                                             !event.shiftKey &&
                                             !event.altKey &&
                                             !event.metaKey &&
-                                            !event.ctrlKey;
-                                        if (convoId && plainArrow) {
+                                            !event.ctrlKey
+                                        ) {
                                             const walking = sentHistory.isNavigating;
-                                            if (event.key === "ArrowUp" && (walking || (!open && body === ""))) {
+                                            if (arrowStep < 0 && (walking || (!open && body === ""))) {
                                                 event.preventDefault();
                                                 showRecalled(sentHistory.recallOlder(convoId, body));
                                                 return;
                                             }
-                                            if (event.key === "ArrowDown" && walking) {
+                                            if (arrowStep > 0 && walking) {
                                                 event.preventDefault();
                                                 showRecalled(sentHistory.recallNewer(convoId));
                                                 return;
@@ -7384,17 +7389,14 @@ function Composer({
                                         }
                                         if (open) {
                                             const count = suggestions.length || commands.length;
-                                            if (event.key === "ArrowDown") {
+                                            if (arrowStep) {
                                                 event.preventDefault();
                                                 setHighlighted((current) =>
-                                                    current === null ? 0 : (current + 1) % count,
-                                                );
-                                                return;
-                                            }
-                                            if (event.key === "ArrowUp") {
-                                                event.preventDefault();
-                                                setHighlighted((current) =>
-                                                    current === null ? count - 1 : (current - 1 + count) % count,
+                                                    current === null
+                                                        ? arrowStep > 0
+                                                            ? 0
+                                                            : count - 1
+                                                        : (current + arrowStep + count) % count,
                                                 );
                                                 return;
                                             }
@@ -7409,19 +7411,12 @@ function Composer({
                                                 setHighlighted(null);
                                                 return;
                                             }
-                                            if (
-                                                event.key === "Enter" &&
-                                                !event.shiftKey &&
-                                                highlighted !== null &&
-                                                pickRow(highlighted)
-                                            ) {
-                                                event.preventDefault();
-                                                return;
-                                            }
                                         }
-                                        if (isSendKey(event)) {
-                                            event.preventDefault();
-                                            void send();
+                                        if (event.key === "Enter" && !event.shiftKey) {
+                                            const picked = open && highlighted !== null && pickRow(highlighted);
+                                            const shouldSend = !picked && isSendKey(event);
+                                            if (open || shouldSend) event.preventDefault();
+                                            if (shouldSend) void send();
                                         }
                                     }}
                                     onPaste={(event) => {
@@ -7463,7 +7458,9 @@ function Composer({
                 )}
                 {/* The old hint row's instructions, kept for assistive tech only (the Mac shows none). */}
                 <span id="mj-composer-hint" className="mj_ScreenReaderOnly">
-                    / commands · shift+enter for newline
+                    {enterKeyHint === "enter"
+                        ? "/ commands · on-screen return for newline · Ctrl/Cmd+Enter to send"
+                        : "/ commands · shift+enter for newline"}
                 </span>
             </div>
         </div>
