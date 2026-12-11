@@ -11,7 +11,7 @@ Please see LICENSE files in the repository root for full details.
  */
 
 import type React from "react";
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 /** The composer grows with its content up to this height (eight lines), then scrolls. */
 export const COMPOSER_MAX_HEIGHT_PX = 144;
@@ -24,10 +24,32 @@ export function isImeComposing(event: React.KeyboardEvent): boolean {
     return event.nativeEvent.isComposing || event.keyCode === 229;
 }
 
-/** The send key: Enter without Shift (Shift+Enter inserts a newline), and not mid-composition. */
+function touchPointerQuery(): MediaQueryList | undefined {
+    return window.matchMedia?.("(pointer: coarse) and (not (any-pointer: fine))");
+}
+
+function prefersTouchKeyboard(): boolean {
+    return touchPointerQuery()?.matches ?? false;
+}
+
+function subscribeToTouchPointer(onChange: () => void): () => void {
+    const query = touchPointerQuery();
+    query?.addEventListener?.("change", onChange);
+    return () => query?.removeEventListener?.("change", onChange);
+}
+
+/** Hint Return as a newline on an on-screen keyboard, and as send elsewhere. */
+export function useComposerEnterKeyHint(): "enter" | "send" {
+    return useSyncExternalStore(subscribeToTouchPointer, prefersTouchKeyboard) ? "enter" : "send";
+}
+
+/** Enter without Shift sends on desktop. Touch typing needs an explicit keyboard gesture. */
 export function isSendKey(event: React.KeyboardEvent): boolean {
-    if (isImeComposing(event)) return false;
-    return event.key === "Enter" && !event.shiftKey;
+    if (event.key !== "Enter" || event.shiftKey || isImeComposing(event)) return false;
+    if (!prefersTouchKeyboard() || event.metaKey || event.ctrlKey) return true;
+    // Chromium on Android gets `code` from the hardware scan code. Other engines can give
+    // on-screen Return the same code, so let plain Return insert a newline there.
+    return (event.code === "Enter" || event.code === "NumpadEnter") && /Android.*Chrome\//.test(navigator.userAgent);
 }
 
 /**
