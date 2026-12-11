@@ -80,6 +80,7 @@ import { mergeSessionStatus } from "./status";
 import { appendFeedPage, kindsWithMore } from "./tracker/projectActivity";
 import { CHAT_TASKS_DONE_FETCH, chatTaskSections, planTaskMove } from "./tracker/chat-tasks";
 import { doneSortKey, inDone } from "./tracker/format";
+import { validContext, validMissions, validProjects } from "./tracker/list-validation";
 import {
     asNumber,
     buildSidebarIndex,
@@ -602,10 +603,14 @@ function stagedUploadError(error: unknown): string {
 
 function abortPromise(signal: AbortSignal): Promise<never> {
     return new Promise((_, reject) => {
-        const rejectAbort = (): void => reject(new DOMException("The upload timed out.", "AbortError"));
+        const rejectAbort = (): void => reject(new DOMException("The request timed out.", "AbortError"));
         if (signal.aborted) rejectAbort();
         else signal.addEventListener("abort", rejectAbort, { once: true });
     });
+}
+
+function abortableRequest<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
+    return signal ? Promise.race([request, abortPromise(signal)]) : request;
 }
 
 /** A recorded voice note as a file: `voice-note.<ext>`, the extension following the recorder's mime. */
@@ -712,8 +717,19 @@ export class MatronJournalClient {
     // Merged over the walk's result when it publishes, so a page fetched before the write cannot
     // put a closed notice back in For you.
     private inboxPendingWrites = new Map<string, TrackerItem>();
-    private trackerMissionsGen = 0;
-    private trackerProjectsGen = 0;
+    #trackerMissionsGen = 0;
+    #trackerProjectsGen = 0;
+    #publishedMissionsGen = 0;
+    #publishedProjectsGen = 0;
+    #inboxContextTimer?: number;
+    #inboxContextGen = 0;
+    #inboxContextWanted = false;
+    // A regular list read can seed the chooser only if it started after the last context
+    // invalidation (including view entry or reconnect). Otherwise fetch a fresh list.
+    #inboxMissionsGen = -1;
+    #inboxProjectsGen = -1;
+    #inboxContextAbort?: AbortController;
+    #inboxReconnectRead?: Promise<Mission[] | undefined>;
     private conversationMissionsGen = 0;
     // The last missions fetched per conversation, so returning to one shows its chip at once
     // (and the header does not jump) while the fresh fetch runs. Cleared with the session.
@@ -2827,6 +2843,7 @@ export class MatronJournalClient {
         // not yet landed is withdrawn, or returning to the conversation would flash a jump the
         // user has since left.
         this.focusToken += 1;
+        if (view === "inbox" && (!prev?.open || prev.view !== view)) this.#invalidateInboxContext();
         this.patch({ trackerView: next, ...(this.state.focusTarget ? { focusTarget: undefined } : {}) });
         this.sendViewing();
     }
@@ -4349,41 +4366,152 @@ export class MatronJournalClient {
         return !!view?.open && (view.view === "inbox" || view.view === "missions");
     }
 
-    public async loadMissions(): Promise<void> {
+    public async loadMissions(signal?: AbortSignal): Promise<Mission[] | undefined> {
         const api = this.api;
         if (!api) return;
-        // Request-generation guard, matching loadInbox/loadItem/loadMission: the pane primes this on
-        // open and mission markers independently restart it, so a slower earlier request must never
-        // overwrite a newer one's result (else closed missions / obsolete counts reappear) (F2).
-        const gen = ++this.trackerMissionsGen;
+        // A newer successful list supersedes older reads, not merely a newer request: a slow
+        // retry must not suppress a usable rollup, nor may an older list overwrite a newer one.
+        const gen = ++this.#trackerMissionsGen;
+        const contextGen = this.#inboxContextGen;
         // missionsError stays until a load succeeds: a retry that stalls must not take the
         // "may be out of date" notice off a list it has not replaced yet.
-        this.patch({ trackerLoading: true, trackerError: undefined });
+        // Context reads (bounded by a signal) and inbox rail refreshes do not own the pane's status.
+        const foreground = !signal && this.state.trackerView?.view !== "inbox";
+        if (foreground) this.patch({ trackerLoading: true, trackerError: undefined });
+        const settled = foreground ? { trackerLoading: false } : {};
         try {
-            const { missions } = await api.missions();
-            if (this.api !== api || this.trackerMissionsGen !== gen) return;
-            this.patch({ missions, trackerLoading: false, missionsError: undefined });
+            const { missions } = await abortableRequest(api.missions(undefined, signal), signal);
+            if (!validMissions(missions)) throw new Error("Invalid missions");
+            if (this.api !== api) return;
+            signal?.throwIfAborted();
+            if (gen > this.#publishedMissionsGen) {
+                this.#publishedMissionsGen = gen;
+                this.#inboxMissionsGen = contextGen;
+                this.patch({
+                    missions,
+                    missionsError: undefined,
+                    ...(gen === this.#trackerMissionsGen && settled),
+                });
+            }
+            // A newer count-only refresh can supersede the store write without invalidating
+            // this batch's relationship data; the context generation guards that separately.
+            return missions;
         } catch (error) {
-            if (this.api !== api || this.trackerMissionsGen !== gen) return;
+            if (this.api !== api || this.#trackerMissionsGen !== gen) return;
+            this.#inboxMissionsGen = -1;
             const message = errorMessage(error);
             this.patch({
-                ...(this.trackerListTabShown() ? { trackerError: message } : {}),
+                ...settled,
+                ...(foreground && this.trackerListTabShown() ? { trackerError: message } : {}),
                 missionsError: message,
-                trackerLoading: false,
             });
         }
     }
 
-    public async loadProjects(): Promise<void> {
+    #invalidateInboxContext(): void {
+        ++this.#inboxContextGen;
+        this.#inboxReconnectRead = undefined;
+        if (this.state.inboxPeople !== null) this.patch({ inboxPeople: null });
+    }
+
+    public setInboxContextWanted(wanted: boolean): void {
+        this.#inboxContextWanted = wanted;
+        if (wanted && !this.state.inboxPeople && this.#inboxContextTimer === undefined)
+            void this.loadInboxContext(true);
+    }
+
+    #scheduleInboxContext(invalidate = true): void {
+        if (invalidate) this.#invalidateInboxContext();
+        if (
+            !this.#inboxContextWanted ||
+            !this.state.trackerView?.open ||
+            this.state.trackerView.view !== "inbox" ||
+            this.#inboxContextTimer !== undefined ||
+            this.#inboxContextAbort
+        )
+            return;
+        this.#inboxContextTimer = window.setTimeout(() => {
+            this.#inboxContextTimer = undefined;
+            if (this.#inboxContextWanted && this.state.trackerView?.open && this.state.trackerView.view === "inbox")
+                void this.loadInboxContext();
+        }, 250);
+    }
+
+    /** Publish a single fresh snapshot using the shared, validated tracker list loaders. */
+    public async loadInboxContext(
+        reuseLists = false,
+        missionRead?: Promise<Mission[] | undefined>,
+        projectRead?: Promise<Project[] | undefined>,
+    ): Promise<void> {
         const api = this.api;
         if (!api) return;
-        const gen = ++this.trackerProjectsGen;
+        if (this.#inboxContextAbort) return; // A dirty in-flight batch schedules one trailing refresh.
+        const gen = this.#inboxContextGen;
+        missionRead ??= this.#inboxReconnectRead;
+        this.#inboxReconnectRead = undefined;
+        window.clearTimeout(this.#inboxContextTimer);
+        this.#inboxContextTimer = undefined;
+        const abort = new AbortController();
+        this.#inboxContextAbort = abort;
+        const signal = abort.signal;
+        const timer = window.setTimeout(() => abort.abort(), 10000);
         try {
-            const { projects } = await api.projects();
-            if (this.api !== api || this.trackerProjectsGen !== gen) return;
-            this.patch({ projects, projectsError: undefined, projectsUnsupported: false });
+            // Regular list reads have their own lifetime, even when initiated for context.
+            // A failed people source must not abort a rollup or discard its regular result.
+            const [contacts, grants, rooms, sessionShares, missions, projects] = await Promise.race([
+                Promise.all([
+                    api.contacts(signal),
+                    api.grants(signal),
+                    api.personRooms(signal),
+                    api.sessionShares(signal),
+                    missionRead ??
+                        (reuseLists && this.#inboxMissionsGen === gen
+                            ? this.state.missions
+                            : this.loadMissions(AbortSignal.timeout(10000))),
+                    projectRead ??
+                        (reuseLists && this.#inboxProjectsGen === gen
+                            ? this.state.projects
+                            : this.loadProjects(AbortSignal.timeout(10000))),
+                ]),
+                abortPromise(signal),
+            ]);
+            if (this.api === api && this.#inboxContextGen === gen && !signal.aborted) {
+                const batch = missions && projects && { contacts, grants, rooms, sessionShares, missions, projects };
+                this.patch({ inboxPeople: batch && validContext(batch) ? batch : null });
+            }
+        } catch {
+            if (this.api === api && this.#inboxContextGen === gen) this.patch({ inboxPeople: null });
+        } finally {
+            window.clearTimeout(timer);
+            abort.abort();
+            if (this.#inboxContextAbort === abort) {
+                this.#inboxContextAbort = undefined;
+                // The batch was already invalidated; keep any pending reconnect read for that
+                // generation rather than invalidating it again just to queue the trailing batch.
+                if (this.api === api && this.#inboxContextGen !== gen) this.#scheduleInboxContext(false);
+            }
+        }
+    }
+
+    public async loadProjects(signal?: AbortSignal): Promise<Project[] | undefined> {
+        const api = this.api;
+        if (!api) return;
+        const gen = ++this.#trackerProjectsGen;
+        const contextGen = this.#inboxContextGen;
+        try {
+            const { projects } = await abortableRequest(api.projects(signal), signal);
+            if (!validProjects(projects)) throw new Error("Invalid projects");
+            if (this.api !== api) return;
+            signal?.throwIfAborted();
+            if (gen > this.#publishedProjectsGen) {
+                this.#publishedProjectsGen = gen;
+                this.#inboxProjectsGen = contextGen;
+                this.patch({ projects, projectsError: undefined, projectsUnsupported: false });
+            }
+            return projects;
         } catch (error) {
-            if (this.api !== api || this.trackerProjectsGen !== gen) return;
+            if (this.api !== api || this.#trackerProjectsGen !== gen) return;
+            this.#inboxProjectsGen = -1;
             // An older journal has no /projects: show the missions list instead of a retry that
             // can never succeed (the Mac treats this 404 as "not supported" too).
             if (error instanceof JournalApiError && error.status === 404) {
@@ -5109,7 +5237,14 @@ export class MatronJournalClient {
         if (!api) return;
         const gen = ++this.trackerInboxDoneGen;
         const prior = this.state.inboxDone;
-        this.patch({ inboxDone: { items: prior?.items ?? [], nextCursor: prior?.nextCursor ?? null, loading: true } });
+        this.patch({
+            inboxDone: {
+                loaded: prior?.loaded ?? false,
+                items: prior?.items ?? [],
+                nextCursor: prior?.nextCursor ?? null,
+                loading: true,
+            },
+        });
         try {
             const { items, next_cursor } = await api.items(INBOX_DONE_FILTER);
             if (this.api !== api || this.trackerInboxDoneGen !== gen) return;
@@ -5130,6 +5265,7 @@ export class MatronJournalClient {
                     : [];
             this.patch({
                 inboxDone: {
+                    loaded: true,
                     items: [...items, ...older],
                     nextCursor: older.length > 0 ? (prior?.nextCursor ?? null) : next_cursor,
                     loading: false,
@@ -5140,6 +5276,7 @@ export class MatronJournalClient {
             const kept = this.state.inboxDone;
             this.patch({
                 inboxDone: {
+                    loaded: kept?.loaded ?? false,
                     items: kept?.items ?? [],
                     nextCursor: kept?.nextCursor ?? null,
                     loading: false,
@@ -5167,6 +5304,7 @@ export class MatronJournalClient {
             );
             this.patch({
                 inboxDone: {
+                    loaded: true,
                     items: [...rows, ...items.filter((item) => !skip.has(item.id))],
                     nextCursor: next_cursor,
                     loading: false,
@@ -5371,14 +5509,33 @@ export class MatronJournalClient {
     // scheduleInboxRefetch). The missions list refetch is coalesced the same way. `mission` is treated as pure invalidation. Item/mission numbers on the
     // wire are the human #num; milestone markers carry `mission_num` for their parent mission.
     private handleTrackerMarker(event: JournalEvent): void {
+        const { type, payload } = event;
         // The inbox feeds the For you badge on the rail, so it follows item markers even while the
         // pane is closed; everything else is refetched only for an open pane.
-        if (event.type === "item" && (this.inboxTracked() || this.state.inboxDone)) this.scheduleInboxRefetch();
-        if (event.type === "item" && this.state.chatTasks?.open) this.scheduleChatTasksRefetch();
+        // Schedule the regular rollup refresh first so a coincident context refresh can
+        // use that same batch of mission/project reads.
+        if (
+            this.state.trackerView?.open &&
+            (type === "item" || type === "mission") &&
+            (this.state.missions || this.state.projects || (type === "item" && this.state.trackerMission))
+        )
+            this.scheduleMissionsRefetch({ detail: type === "item" });
+        // Room approvals may arrive without a people frame; a guest twin is announced by meta.
+        // Ordinary item/mission activity changes rows and counts, not relationship indexes.
+        // Creation does change the mission/project mapping (it can create a new project too).
+        if (
+            (type === "item" && "consent" in payload) ||
+            (type === "mission" &&
+                (payload.project_changed || payload.share_changed || payload.action === "created")) ||
+            (type === "convo_meta" && ("person" in payload || "participants" in payload))
+        )
+            this.#scheduleInboxContext();
+        if (type === "item" && (this.inboxTracked() || this.state.inboxDone)) this.scheduleInboxRefetch();
+        if (type === "item" && this.state.chatTasks?.open) this.scheduleChatTasksRefetch();
         // The header chip of the conversation on screen follows the mission markers that concern it
         // (see missionMarkerConcernsChip) whether or not the pane is open — also while its first load
         // is in flight (the newer load supersedes it) or after a failed one.
-        if (event.type === "mission" && this.missionMarkerConcernsChip(event)) {
+        if (type === "mission" && this.missionMarkerConcernsChip(event)) {
             // A load already in flight predates the marker: it may neither publish nor cache.
             this.conversationMissionsGen += 1;
             if (this.state.selectedConversationId)
@@ -5389,39 +5546,34 @@ export class MatronJournalClient {
         // The open item's `working` block follows the conversation that owns it: a turn starting
         // or ending there changes what the thread's indicator should say, and no item marker
         // announces it.
-        if (event.type === "session_status") {
+        if (type === "session_status") {
             const open = this.state.trackerItem?.item;
             if (open && open.origin_convo_id === event.convo_id) this.scheduleItemWorkingRefetch(open.num);
             return;
         }
-        if (event.type === "item") {
-            const num = asNumber(event.payload.num, 0);
+        if (type === "item") {
+            const num = asNumber(payload.num, 0);
             if (num && this.state.trackerItem && this.state.trackerItem.item.num === num) {
                 void this.loadItem(num);
             }
-            // A mission's open-item and needs-you counts, and its detail's item list, derive from its
-            // items, but an item marker does not carry the mission, so refresh whatever is loaded.
-            if (this.state.missions || this.state.trackerMission || this.state.projects)
-                this.scheduleMissionsRefetch({ detail: true });
             return;
         }
-        if (event.type === "mission") {
-            const num = asNumber(event.payload.num, 0);
+        if (type === "mission") {
+            const num = asNumber(payload.num, 0);
             if (num && this.state.trackerMission && this.state.trackerView?.selectedMissionId === num) {
                 void this.loadMission(num);
             }
-            if (this.state.missions || this.state.projects) this.scheduleMissionsRefetch();
             return;
         }
         // A memory marker (spec 2026-09-27 memories) is pure invalidation; the journal may append
         // it to two conversations (the writer's and the Coordinator's), so it is coalesced like the
         // inbox refetch and a pair costs one GET /memories.
-        if (event.type === "memory") {
+        if (type === "memory") {
             if (this.state.memories) this.scheduleMemoriesRefetch();
             return;
         }
-        if (event.type === "milestone") {
-            const missionNum = asNumber(event.payload.mission_num, 0);
+        if (type === "milestone") {
+            const missionNum = asNumber(payload.mission_num, 0);
             if (missionNum && this.state.trackerMission && this.state.trackerView?.selectedMissionId === missionNum) {
                 void this.loadMission(missionNum);
             }
@@ -5477,10 +5629,13 @@ export class MatronJournalClient {
             // same reasoning).
             const view = this.state.trackerView;
             if (!view?.open) return;
-            if (this.state.missions) void this.loadMissions();
+            const missionRead = this.state.missions ? this.loadMissions() : undefined;
             if (view.view === "memories") return;
             // Projects roll up their missions (protocol: refresh on any mission marker).
-            if (this.state.projects) void this.loadProjects();
+            const projectRead = this.state.projects ? this.loadProjects() : undefined;
+            if (view.view === "inbox" && this.#inboxContextWanted && this.#inboxContextTimer !== undefined) {
+                void this.loadInboxContext(false, missionRead, projectRead);
+            }
             const selectedProject = view.selectedProjectId;
             if (selectedProject != null && this.state.trackerProject?.project.num === selectedProject) {
                 void this.loadProject(selectedProject);
@@ -6150,6 +6305,17 @@ export class MatronJournalClient {
         // The For you badge counts open items awaiting the user, so the inbox loads on every
         // (re)connect, not only when the tracker opens: markers missed while offline never replay.
         void this.loadInbox();
+        this.#scheduleInboxContext();
+        if (this.state.trackerView?.open && this.state.trackerView.view === "inbox") {
+            const missionRead = this.loadMissions();
+            if (this.#inboxContextTimer !== undefined) void this.loadInboxContext(false, missionRead);
+            else if (this.#inboxContextAbort) {
+                this.#inboxReconnectRead = missionRead;
+                void missionRead.then(() => {
+                    if (this.#inboxReconnectRead === missionRead) this.#inboxReconnectRead = undefined;
+                });
+            }
+        }
         if (this.state.inboxDone) void this.loadInboxDone();
 
         // A briefing frame missed while offline is never replayed: refetch the card on (re)connect.
@@ -6231,6 +6397,10 @@ export class MatronJournalClient {
             const entry = { device_id: frame.device_id, name: frame.name, tag_char: frame.tag_char ?? null };
             const others = this.state.agents.filter((agent) => agent.device_id !== frame.device_id);
             this.patch({ agents: [...others, entry].sort((a, b) => a.device_id - b.device_id) });
+            return;
+        }
+        if (frame.kind === "people") {
+            if (frame.event === "changed") this.#scheduleInboxContext();
             return;
         }
         if (frame.kind === "briefing") {
@@ -6824,6 +6994,11 @@ export class MatronJournalClient {
         this.closeGoToNumber();
         for (const timer of this.readTimers.values()) window.clearTimeout(timer);
         window.clearTimeout(this.ackTimer);
+        window.clearTimeout(this.#inboxContextTimer);
+        this.#inboxContextTimer = undefined;
+        this.#inboxContextAbort?.abort();
+        this.#inboxContextAbort = undefined;
+        this.#invalidateInboxContext();
         window.clearTimeout(this.trackerInboxRefetchTimer);
         this.trackerInboxRefetchTimer = undefined;
         window.clearTimeout(this.chatTasksRefetchTimer);

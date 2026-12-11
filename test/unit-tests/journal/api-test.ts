@@ -21,6 +21,32 @@ function jsonResponse(body: unknown, status = 200): Pick<Response, "status" | "h
     };
 }
 
+describe("JournalApi context collections", () => {
+    it.each([
+        ["contacts", "contacts", "contacts"],
+        ["grants", "grants", "grants"],
+        ["personRooms", "person_rooms", "person-rooms"],
+        ["sessionShares", "session_shares", "session-shares"],
+    ] as const)("%s rejects missing or non-array lists but accepts empty lists", async (method, key, path) => {
+        const prior = globalThis.fetch;
+        globalThis.fetch = fetchMock;
+        fetchMock.mockReset();
+        try {
+            const api = new JournalApi("https://journal.example", "token");
+            for (const body of [{}, null, { [key]: null }, { [key]: {} }]) {
+                fetchMock.mockResolvedValueOnce(jsonResponse(body));
+                await expect(api[method]()).rejects.toThrow("Missing " + key + " list");
+            }
+            fetchMock.mockResolvedValueOnce(jsonResponse({ [key]: [] }));
+            await expect(api[method]()).resolves.toEqual([]);
+            expect(String(fetchMock.mock.lastCall![0])).toBe("https://journal.example/" + path);
+            expect(fetchMock.mock.lastCall![1].method).toBe("GET");
+        } finally {
+            globalThis.fetch = prior;
+        }
+    });
+});
+
 describe("JournalApi uploadMedia", () => {
     beforeAll(() => {
         globalThis.TextDecoder = NodeTextDecoder as typeof TextDecoder;

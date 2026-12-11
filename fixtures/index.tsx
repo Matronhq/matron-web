@@ -1493,6 +1493,193 @@ if (trackerMode === "memories" || trackerMode === "memory") {
             : { open: true, view: "memories" };
 }
 
+// ?tracker=filter: For you with overlapping people/project memberships, all synthetic.
+if (trackerMode === "filter") {
+    const now = Date.now();
+    const item = (num: number, title: string, body: string, over: Partial<TrackerItem> = {}): TrackerItem => ({
+        id: `sample-item-${num}`,
+        num,
+        title,
+        body,
+        kind: "question",
+        state: "open",
+        awaiting: "user",
+        resolution: null,
+        rank: num,
+        labels: [],
+        links: [],
+        supersedes: null,
+        origin_convo_id: "c1",
+        created_by: "agent",
+        created_at: now - num * 60_000,
+        updated_at: now - num * 60_000,
+        closed_at: null,
+        mission_id: null,
+        mission_num: null,
+        comment_count: 0,
+        last_comment_at: null,
+        attachments: [],
+        has_image: false,
+        ...over,
+    });
+    const studio = { mission_id: "studio-mission", mission_num: 1 };
+    const docs = { mission_id: "docs-mission", mission_num: 2 };
+    const mission = (id: string, num: number, title: string, project_id: string): Mission => ({
+        id,
+        num,
+        title,
+        project_id,
+        state: "open",
+        body: "",
+        close_summary: null,
+        closed_by: null,
+        closed_over_open_items: 0,
+        origin_convo_id: "c1",
+        created_by: "agent",
+        created_at: now,
+        updated_at: now,
+        last_milestone_at: null,
+        closed_at: null,
+        open_items: 3,
+        needs_you: 2,
+        conversations: 1,
+        milestones: 0,
+        last_milestone: null,
+    });
+    const project = (id: string, num: number, title: string): Project => ({
+        id,
+        num,
+        title,
+        state: "open",
+        body: "",
+        status: null,
+        status_by: null,
+        status_updated_at: null,
+        created_at: now,
+        updated_at: now,
+        missions: { running: 1, waiting: 0, idle: 0, quiet: 0, closed: 0 },
+        needs_you: 2,
+        open_items: 3,
+        last_activity_at: now,
+    });
+    state.conversations = [
+        {
+            ...conversations[0],
+            id: "c1",
+            title: "Studio planning",
+            snippet: "Draft ready to review",
+            created_at: now - 600_000,
+        },
+        {
+            ...conversations[1],
+            id: "c2",
+            title: "Documentation",
+            snippet: "Updated the introduction",
+            created_at: now - 900_000,
+        },
+        {
+            ...conversations[2],
+            id: "c3",
+            title: "Weekly notes",
+            snippet: "A few things to review",
+            created_at: now - 1_200_000,
+        },
+    ];
+    state.selectedConversationId = undefined;
+    state.inboxItems = [
+        item(1, "Choose a colour palette", "Two options are ready for review.", studio),
+        item(2, "Approve the homepage layout", "The revised layout fits smaller screens.", studio),
+        item(3, "Review the introduction", "The first draft is ready.", { ...docs, origin_convo_id: "c2" }),
+        item(4, "Confirm the illustration style", "Should we use the simpler version?", studio),
+        item(5, "Read the weekly summary", "All scheduled work is complete.", {
+            kind: "notice",
+            actions: ["Seen"],
+            origin_convo_id: "c3",
+        }),
+        item(6, "Pick examples for the guide", "Three examples are ready.", { ...docs, origin_convo_id: "c2" }),
+        item(7, "Choose a meeting time", "Morning or afternoon?", { contributor: { name: "sam", via: "user" } }),
+        item(8, "Refresh the sample gallery", "Prepare the new thumbnails.", {
+            ...studio,
+            awaiting: "agent",
+            kind: "task",
+            labels: ["spare-allowance"],
+        }),
+        item(9, "Check the glossary", "Review the latest terms.", {
+            ...docs,
+            awaiting: "agent",
+            kind: "task",
+            labels: ["spare-allowance"],
+        }),
+    ];
+    state.inboxDone = {
+        loaded: true,
+        items: [
+            item(10, "Review initial sketches", "Reviewed.", {
+                ...studio,
+                state: "closed",
+                awaiting: null,
+                resolution: "done",
+            }),
+            item(11, "Confirm the writing style", "Agreed.", {
+                ...docs,
+                state: "closed",
+                awaiting: null,
+                resolution: "done",
+            }),
+            item(12, "Check the weekly notes", "Read.", { state: "closed", awaiting: null, resolution: "done" }),
+        ],
+        nextCursor: null,
+        loading: false,
+    };
+    state.missions = [
+        mission("studio-mission", 1, "Studio planning", "studio"),
+        mission("docs-mission", 2, "Documentation", "docs"),
+    ];
+    state.projects = [project("studio", 1, "North Studio"), project("docs", 2, "Docs site")];
+    state.inboxPeople = {
+        missions: state.missions,
+        projects: state.projects,
+        contacts: [
+            { id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" },
+            { id: "ines", address: "ines", peer_user: "ines", display_name: "Ines", state: "active" },
+        ],
+        grants: [
+            {
+                id: "share-sam",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "studio-mission",
+                contact_id: "sam",
+                level: "read",
+                state: "active",
+            },
+            {
+                id: "share-ines",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "docs-mission",
+                contact_id: "ines",
+                level: "contribute",
+                state: "active",
+            },
+            {
+                id: "share-both",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "studio-mission",
+                contact_id: "ines",
+                level: "read",
+                state: "active",
+            },
+        ],
+        rooms: [],
+        sessionShares: [],
+    };
+    state.trackerView = { open: true, view: "inbox" };
+    const stub = client as unknown as Record<string, unknown>;
+    for (const name of ["loadInbox", "loadMissions", "loadInboxContext", "loadInboxDone"])
+        stub[name] = async () => undefined;
+}
 if (trackerMode === "inbox" || trackerMode === "item") {
     const day = 86_400_000;
     const now = Date.now();

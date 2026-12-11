@@ -24,6 +24,7 @@ import {
 interface FakeClient {
     seen: FakeSeen;
     loadMissions: jest.Mock;
+    setInboxContextWanted: jest.Mock;
     loadInbox: jest.Mock;
     loadItem: jest.Mock;
     loadMission: jest.Mock;
@@ -43,6 +44,7 @@ function fakeClient(): FakeClient {
     return {
         seen: fakeSeen(),
         loadMissions: jest.fn().mockResolvedValue(undefined),
+        setInboxContextWanted: jest.fn(),
         loadInbox: jest.fn().mockResolvedValue(undefined),
         loadItem: jest.fn().mockResolvedValue(undefined),
         loadMission: jest.fn().mockResolvedValue(undefined),
@@ -148,6 +150,7 @@ describe("TrackerPane Memories tab isolation", () => {
 
         expect(client.loadMissions).not.toHaveBeenCalled();
         expect(client.loadInbox).not.toHaveBeenCalled();
+        expect(client.setInboxContextWanted).not.toHaveBeenCalled();
     });
 
     it("still primes both list views on the tabs that use them", async () => {
@@ -161,6 +164,7 @@ describe("TrackerPane Memories tab isolation", () => {
 
         expect(client.loadMissions).toHaveBeenCalled();
         expect(client.loadInbox).toHaveBeenCalled();
+        expect(client.setInboxContextWanted).not.toHaveBeenCalledWith(true);
     });
 });
 

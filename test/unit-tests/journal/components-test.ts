@@ -9,7 +9,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { TextEncoder as NodeTextEncoder } from "node:util";
 
-import { JournalApiError } from "../../../src/journal/api";
+import { trackerItem, trackerMission, trackerProject } from "../../../src/journal/__tests__/tracker-fixtures";
+import { JournalApi, JournalApiError } from "../../../src/journal/api";
 import {
     archiveStore,
     BROWSER_MEMORY_SAFETY_MAX_BYTES,
@@ -4138,6 +4139,121 @@ describe("needs-you and New badges in the conversation list and the rail", () =>
         rendered = await renderClient(client);
         patch(client, { newConversationIds: new Set([child.id]) });
         expect(rendered.container.querySelector(".mj_ConversationListNew")).toBeNull();
+    });
+
+    it("keeps the navigation Needs-you count unfiltered while For you filters its list", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        patch(client, {
+            trackerView: { open: true, view: "inbox" },
+            inboxItems: [trackerItem({ mission_id: "mission" }), trackerItem({ id: "other", num: 2 })],
+            missions: [trackerMission({ id: "mission", project_id: "studio" })],
+            projects: [trackerProject({ id: "studio", title: "North Studio" })],
+            inboxPeople: {
+                missions: [trackerMission({ id: "mission", project_id: "studio" })],
+                projects: [trackerProject({ id: "studio", title: "North Studio" })],
+                contacts: [{ id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" }],
+                grants: [
+                    {
+                        id: "share",
+                        direction: "out",
+                        subject_kind: "mission",
+                        subject_id: "mission",
+                        contact_id: "sam",
+                        level: "read",
+                        state: "active",
+                    },
+                ],
+                rooms: [],
+                sessionShares: [],
+            },
+        });
+        rendered = await renderClient(client);
+        const rail = rendered.container.querySelector('[data-nav="decisions"]')!;
+        expect(rail.querySelector(".mj_NavRail_badge")?.textContent).toBe("2");
+        await act(async () => rendered!.container.querySelector<HTMLButtonElement>(".mj_InboxContext_button")!.click());
+        await act(async () =>
+            [...document.querySelectorAll<HTMLButtonElement>(".mj_InboxContext_choice")]
+                .find((el) => el.textContent?.includes("Sam"))!
+                .click(),
+        );
+        expect(rendered.container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 1");
+        expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+        expect(rail.querySelector(".mj_NavRail_badge")?.textContent).toBe("2");
+        expect(rail.getAttribute("aria-label")).toBe("For you, 2 need you");
+    });
+
+    it("keeps rail and chat-list Needs-you badges unfiltered with a person selected", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        patch(client, {
+            trackerView: { open: true, view: "inbox" },
+            inboxItems: [
+                trackerItem({ contributor: { name: "sam", via: "user" } }),
+                trackerItem({ id: "other", num: 2 }),
+            ],
+            inboxPeople: {
+                contacts: [{ id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" }],
+                grants: [],
+                rooms: [],
+                sessionShares: [],
+                missions: [],
+                projects: [],
+            },
+        });
+        rendered = await renderClient(client);
+        const { container } = rendered;
+        const railBadge = '[data-nav="decisions"] .mj_NavRail_badge';
+        const chatBadge = ".mj_ConversationListBadges .mj_TrackerNeedsYouBadge";
+
+        expect(container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 2");
+        expect(container.querySelector(railBadge)?.textContent).toBe("2");
+        expect(row(container, CONVERSATION.title).querySelector(chatBadge)?.textContent).toBe("2");
+
+        await act(async () => button(container, "Filter For you").click());
+        await act(async () => button(document.body, "Sam, 1").click());
+
+        expect(container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 1");
+        expect(container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+        expect(container.querySelector(railBadge)?.textContent).toBe("2");
+        expect(row(container, CONVERSATION.title).querySelector(chatBadge)?.textContent).toBe("2");
+    });
+
+    it("keeps the mounted app and For you usable when the missions endpoint returns a null row", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        const api = new JournalApi(SESSION.serverUrl, SESSION.token);
+        const previousFetch = globalThis.fetch;
+        const fetch = jest.fn().mockImplementation(async () => ({
+            status: 200,
+            headers: new Headers(),
+            arrayBuffer: async () => new TextEncoder().encode('{"missions":[null]}').buffer,
+        }));
+        globalThis.fetch = fetch;
+        Object.assign(client, {
+            api: {
+                missions: api.missions.bind(api),
+                items: jest.fn().mockResolvedValue({ items: [trackerItem()], next_cursor: null }),
+                contacts: jest.fn().mockResolvedValue([]),
+                grants: jest.fn().mockResolvedValue([]),
+                personRooms: jest.fn().mockResolvedValue([]),
+                sessionShares: jest.fn().mockResolvedValue([]),
+                projects: jest.fn().mockResolvedValue({ projects: [] }),
+            },
+        });
+        try {
+            patch(client, { trackerView: { open: true, view: "inbox" } });
+            rendered = await renderClient(client);
+            expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/missions"))).toHaveLength(1);
+            expect(client.getSnapshot().missions).toBeUndefined();
+            expect(client.getSnapshot().missionsError).toBeTruthy();
+            expect(rendered.container.querySelector('[data-nav="projects"]')).not.toBeNull();
+            expect(rendered.container.querySelector('[data-nav="decisions"] .mj_NavRail_badge')?.textContent).toBe("1");
+            expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+            await act(async () => button(rendered!.container, "Filter For you").click());
+            expect(client.getSnapshot().inboxPeople).toBeNull();
+            expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+            expect(document.querySelector(".mj_InboxContext_choice")?.textContent).toContain("All");
+        } finally {
+            globalThis.fetch = previousFetch;
+        }
     });
 
     it("badges Projects in the rail with what needs the user across the missions", async () => {
