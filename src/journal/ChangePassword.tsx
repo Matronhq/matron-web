@@ -19,7 +19,7 @@ import React, { useRef, useState } from "react";
 
 import { JournalApiError, knownErrorMessage } from "./api";
 import type { MatronJournalClient } from "./client";
-import { DeviceSheet, messageOf } from "./DevicesSettings";
+import { DeviceSheet, messageOf } from "./device-sheet";
 import { lockedOutMessage, passwordProblem } from "./password-rules";
 
 export { passwordProblem } from "./password-rules";

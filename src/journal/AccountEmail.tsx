@@ -19,7 +19,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { JournalApiError, knownErrorMessage } from "./api";
 import { lockedOutMessage } from "./password-rules";
 import type { MatronJournalClient } from "./client";
-import { DeviceSheet, messageOf } from "./DevicesSettings";
+import { DeviceSheet, messageOf } from "./device-sheet";
 import type { AccountEmail, JournalUser } from "./types";
 
 /** The sentence for a refused address change. */
