@@ -150,7 +150,7 @@ describe("For you search field", () => {
         const input = container.querySelector<HTMLInputElement>('[data-testid="for-you-search"]')!;
         await type(input, "nginx");
         expect(rowTitles(container)).toHaveLength(1);
-        const allOpen = [...container.querySelectorAll("button")].find((b) => b.textContent === "All open")!;
+        const allOpen = [...container.querySelectorAll("button")].find((b) => b.textContent?.startsWith("All open "))!;
         await act(async () => allOpen.click());
         expect(input.value).toBe("nginx");
         expect(rowTitles(container)).toHaveLength(2);

@@ -49,6 +49,7 @@ export const ItemRow = React.memo(function ItemRow({
     onAnswer,
     answerBusy = false,
     describedBy,
+    contextReason,
 }: {
     item: TrackerItem;
     scope?: "chat" | "all";
@@ -67,6 +68,8 @@ export const ItemRow = React.memo(function ItemRow({
     answerBusy?: boolean;
     /** Id of an extra description for the row button (e.g. a keyboard hint). */
     describedBy?: string;
+    /** Why this row matches the selected For you context, if any. */
+    contextReason?: string;
 }): React.ReactElement {
     const notice = item.kind === "notice";
     // A notice awaiting the user is still in "Needs you", but it is not the urgent orange state.
@@ -97,6 +100,7 @@ export const ItemRow = React.memo(function ItemRow({
         origin ? `from ${origin}` : "",
         by ? `by ${by}` : "",
         itemStatusText(item),
+        contextReason,
     ]
         .filter(Boolean)
         .join(", ");
@@ -136,6 +140,9 @@ export const ItemRow = React.memo(function ItemRow({
                         </span>
                     ) : null}
                 </span>
+                {contextReason ? (
+                    <span className="mj_TrackerItemRow_origin mj_TrackerContextReason">{contextReason}</span>
+                ) : null}
             </span>
             {item.has_image ? (
                 <span className="mj_TrackerItemRow_thumb" aria-hidden="true">

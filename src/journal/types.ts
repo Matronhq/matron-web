@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import type { Contact } from "./contacts";
 import type { CoordinatorDecision } from "./coordinator-consent";
 import type { Routine } from "./routines";
 
@@ -540,7 +541,8 @@ export type ServerFrame =
     | JournalDefaultsFrame
     | JournalBoxDefaultsFrame
     | JournalPinsFrame
-    | JournalArchiveFrame;
+    | JournalArchiveFrame
+    | { kind: "people"; event: "changed" };
 
 export interface SessionStatus {
     // MCP extras the process was spawned with. Absent on older bridges means unknown; [] means none.
@@ -699,6 +701,8 @@ export interface ComposerAttachment {
 /** The loaded part of For you's Done list. `error` is the last load's failure; the rows it could
  *  not replace stay. */
 export interface InboxDone {
+    /** False until the first page succeeds. */
+    loaded: boolean;
     items: TrackerItem[];
     nextCursor: string | null;
     loading: boolean;
@@ -808,6 +812,8 @@ export interface ClientState {
     subChatPane?: { parentId: string; childId: string };
     missions?: Mission[];
     inboxItems?: TrackerItem[];
+    /** Batch context for For you; null when a source could not be loaded. */
+    inboxPeople?: (InboxPeople & { missions: Mission[]; projects: Project[] }) | null;
     /** For you's Done tab: closed questions, decisions and notices, newest first. Undefined until
      *  the tab is first opened; `nextCursor` null = everything is loaded. */
     inboxDone?: InboxDone;
@@ -1114,7 +1120,10 @@ export interface Grant {
     subject_kind: "mission" | "project";
     level: "read" | "contribute" | "owner";
     state: "awaiting_owner" | "pending" | "active" | "declined" | "revoked" | "expired";
-    owner?: { user_id?: number; name?: string };
+    subject_id?: string | null;
+    contact_id?: string;
+    revoked_at?: number | null;
+    owner?: { user_id?: number | null; name?: string; address?: string };
     grantee?: { name?: string; address?: string };
     /** A raise of an active share waiting on its two yeses; null otherwise. */
     pending_level?: "read" | "contribute" | "owner" | null;
@@ -1124,6 +1133,26 @@ export interface Grant {
     copy_id?: string | null;
     /** On a hand-over: what the old owner keeps on the copy. */
     keep_level?: "read" | "contribute";
+}
+
+/** List rows used to resolve person-room and session consent links in For you. */
+export interface InboxPersonRoom {
+    id: string;
+    room_id: string | null;
+    person: string;
+}
+
+export interface InboxSessionShare {
+    id: string;
+    contact_id: string;
+    contact: string | null;
+}
+
+export interface InboxPeople {
+    contacts: Contact[];
+    grants: Grant[];
+    rooms: InboxPersonRoom[];
+    sessionShares: InboxSessionShare[];
 }
 
 /** `POST /grants/:id/answer` body. `exclude_media` is the owner's, on a hand-over only. */
@@ -1703,6 +1732,11 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 
 export function asString(value: unknown, fallback = ""): string {
     return typeof value === "string" ? value : fallback;
+}
+
+/** The name a contact row leads with. Shared by the lazy settings and inbox surfaces. */
+export function contactName(contact: Contact): string {
+    return asString(contact.display_name).trim() || contact.peer_user || contact.address;
 }
 
 /**

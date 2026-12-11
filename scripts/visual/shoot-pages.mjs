@@ -11,7 +11,7 @@ Please see LICENSE files in the repository root for full details.
  * real MatronApp fixture at 1280×860, 2×. Outputs /tmp/vf-tokens/<tag>-<theme>.png.
  *
  * Run:  node scripts/visual/shoot-pages.mjs <tag> [--screen=login|home] [--fixed] [--tracker=inbox|item|memories|memory]
- *       [--click=<css selector> (repeatable, in order)] [--scroll=<css selector>] [--param=key=value] [--width=1280] [--height=860] [--update]
+ *       [--click=<css selector> (repeatable, in order)] [--scroll=<css selector>] [--param=key=value] [--width=1280] [--height=860] [--device-scale=2] [--update]
  *   --update simulates a newer deployed main bundle on signed-in screens only.
  *   --scroll scrolls the first match into view (after any click) before the shot.
  *   --param adds one more fixture query parameter (repeatable), e.g. --param=missions=1.
@@ -28,7 +28,12 @@ import { chromium } from "@playwright/test";
 const DIST = path.resolve(process.cwd(), ".fixtures-dist");
 const OUT = "/tmp/vf-tokens";
 const args = process.argv.slice(2);
-const flag = (name) => args.find((a) => a.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
+const flag = (name) =>
+    args
+        .find((a) => a.startsWith(`--${name}=`))
+        ?.split("=")
+        .slice(1)
+        .join("=");
 const tag = args.find((a) => !a.startsWith("--")) || "shot";
 const screen = flag("screen") || "chat";
 const fixed = args.includes("--fixed");
@@ -44,6 +49,7 @@ if (screen === "login" && update) {
 }
 const width = Number(flag("width") || 1280);
 const height = Number(flag("height") || 860);
+const deviceScaleFactor = Number(flag("device-scale") || 2);
 const suffix =
     (screen === "chat" ? "" : `-${screen}${fixed ? "-fixed" : ""}`) +
     (tracker ? `-tracker-${tracker}` : "") +
@@ -114,7 +120,7 @@ function serve(root) {
 const { server, port } = await serve(DIST);
 const browser = await chromium.launch({ channel: "chrome", args: ["--no-sandbox"] });
 for (const theme of ["light", "dark"]) {
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
+    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor });
     const query = new URLSearchParams({ theme, screen });
     if (fixed) query.set("fixed", "1");
     if (tracker) query.set("tracker", tracker);

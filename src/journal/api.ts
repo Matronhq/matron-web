@@ -18,6 +18,8 @@ import {
     endpointUrl,
     type Grant,
     type GrantAnswer,
+    type InboxPersonRoom,
+    type InboxSessionShare,
     type LinkStart,
     type LinkStatus,
     type PairPreview,
@@ -759,6 +761,19 @@ export class JournalApi {
         return response?.delivered === true;
     }
 
+    /** Live incoming and outgoing grants, including pending consent requests. */
+    public grants(signal?: AbortSignal): Promise<Grant[]> {
+        return this.collection("grants", signal);
+    }
+
+    public personRooms(signal?: AbortSignal): Promise<InboxPersonRoom[]> {
+        return this.collection("person_rooms", signal);
+    }
+
+    public sessionShares(signal?: AbortSignal): Promise<InboxSessionShare[]> {
+        return this.collection("session_shares", signal);
+    }
+
     /** GET /grants/:id — one share, as the caller's side reads it. */
     public async grant(grantId: string, signal?: AbortSignal): Promise<Grant> {
         const response = await this.json<{ grant: Grant }>(`/grants/${encodeURIComponent(grantId)}`, { signal });
@@ -779,9 +794,15 @@ export class JournalApi {
     // ── Contacts, and contacts on other journals by invite link (client devices only) ──
 
     /** GET /contacts — the live contact rows. */
-    public async contacts(signal?: AbortSignal): Promise<Contact[]> {
-        const response = await this.json<{ contacts?: Contact[] }>("/contacts", { signal });
-        return Array.isArray(response.contacts) ? response.contacts : [];
+    public contacts(signal?: AbortSignal): Promise<Contact[]> {
+        return this.collection("contacts", signal);
+    }
+
+    // These collection endpoints use the resource name as the response key (with underscores).
+    private async collection<T>(key: string, signal?: AbortSignal): Promise<T[]> {
+        const list = (await this.json<Record<string, T[]>>("/" + key.replaceAll("_", "-"), { signal }))?.[key];
+        if (!Array.isArray(list)) throw new Error("Missing " + key + " list");
+        return list;
     }
 
     /** POST /contacts/invites — mints an invite; the link comes back this once. */
@@ -831,14 +852,14 @@ export class JournalApi {
     // ── Tracker: missions / milestones / items (all at journal root, Bearer-auth, user-global) ──
 
     /** GET /missions?state= — the mission list rows (counts + last-milestone digest baked in). */
-    public missions(state?: TrackerMissionListState): Promise<{ missions: Mission[] }> {
+    public missions(state?: TrackerMissionListState, signal?: AbortSignal): Promise<{ missions: Mission[] }> {
         const query = state ? `?state=${encodeURIComponent(state)}` : "";
-        return this.json<{ missions: Mission[] }>(`/missions${query}`);
+        return this.json<{ missions: Mission[] }>(`/missions${query}`, { signal });
     }
 
     /** GET /projects — every project, newest activity first, with mission rollups. */
-    public projects(): Promise<{ projects: Project[] }> {
-        return this.json<{ projects: Project[] }>("/projects");
+    public projects(signal?: AbortSignal): Promise<{ projects: Project[] }> {
+        return this.json<{ projects: Project[] }>("/projects", { signal });
     }
 
     /** GET /projects/:id — the project with its missions, needs-you items, recent milestones and sessions by box. */

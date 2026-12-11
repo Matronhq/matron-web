@@ -43,8 +43,8 @@ describe("spare-allowance backlog", () => {
         await act(async () =>
             root.render(<ItemsInbox items={items} client={new MatronJournalClient()} onOpenItem={jest.fn()} />),
         );
-        const tab = [...container.querySelectorAll<HTMLButtonElement>(".mj_TrackerToggleTab")].find(
-            (button) => button.textContent === "Spare allowance",
+        const tab = [...container.querySelectorAll<HTMLButtonElement>(".mj_TrackerToggleTab")].find((button) =>
+            button.textContent?.startsWith("Spare allowance "),
         )!;
         await act(async () => tab.click());
         const text = container.textContent ?? "";
