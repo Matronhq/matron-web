@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import matronLogo from "../../res/matron-logo-simple.svg";
 import { namedPastedFiles } from "./pasted-files";
+import { UpdatePrompt } from "./update-check";
 import { leaveResetPage, takeResetLink, useForgotPasswordEnabled } from "./reset-link";
 // Loaded for its side effect: applies the saved theme and follows the system setting from first paint on.
 import "./theme";
@@ -31,6 +32,7 @@ import {
     PromptTerminalGlyph,
 } from "./agent-spawn-card";
 import { INITIAL_SGR_STATE, parseAnsi, stripLeadingSgrFragment } from "./ansi";
+import { BEFORE_UPDATE_RELOAD } from "./app-worker";
 import {
     agentChatAnswersScope,
     agentChatCardKey,
@@ -7884,6 +7886,14 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     const appContent = useRef<HTMLDivElement>(null);
     // Desktop notifications and the unread count in the title / app badge, while signed in.
     useEffect(() => notificationsFor(client).start(), [client]);
+    // Staged files stay in memory even when their conversation is no longer open.
+    useEffect(() => {
+        const guard = (event: Event): void => {
+            if (Object.keys(client.getSnapshot().composerAttachments).length) event.preventDefault();
+        };
+        window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
+        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+    }, [client]);
     // A voice note outlives every page but not the signed-in app: leaving it releases the microphone.
     useEffect(() => () => voiceNoteSessionFor(client).reset(), [client]);
     const voiceNoteBarVisible = useVoiceNoteBarVisible(client);
@@ -7998,6 +8008,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
         <MarkdownPreviewContext.Provider value={markdownPreview.context}>
             <TrackerLinkInfoContext.Provider value={trackerLinkInfo}>
                 <div className="mj_App_wrapper">
+                    <UpdatePrompt />
                     <div ref={appContent} className="mj_App">
                         <ConversationList client={client} state={state} width={leftPanel.width} />
                         <div

@@ -9,6 +9,7 @@ import { TextEncoder as NodeTextEncoder } from "node:util";
 import React, { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import { reloadAppVersion } from "../../../src/journal/app-worker";
 import { MatronJournalClient } from "../../../src/journal/client";
 import { MatronApp } from "../../../src/journal/components";
 import type { ClientState, Conversation, PendingMessage, Session } from "../../../src/journal/types";
@@ -378,6 +379,67 @@ afterEach(async () => {
     } else {
         Reflect.deleteProperty(window, "cancelAnimationFrame");
     }
+});
+
+describe("Update reload with a chat composer", () => {
+    function reloadPage() {
+        const reload = jest.fn();
+        const confirm = jest.fn(() => false);
+        const win = {
+            navigator: {},
+            dispatchEvent: window.dispatchEvent.bind(window),
+            location: { reload },
+            confirm,
+        } as unknown as Window;
+        return { reload, confirm, attempt: () => reloadAppVersion(win, "1234abcd:", new AbortController().signal) };
+    }
+
+    it("asks before reloading with a staged chat attachment and keeps it if declined", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+        const picker = container.querySelector<HTMLInputElement>('.mj_Composer input[type="file"]')!;
+        Object.defineProperty(picker, "files", { value: [file] });
+        await act(async () => picker.dispatchEvent(new Event("change", { bubbles: true })));
+        expect(button(container, "Remove notes.txt")).toBeTruthy();
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(client.getSnapshot().composerAttachments.A[0].file).toBe(file);
+
+        await select(client, "B");
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await select(client, "A");
+        await click(container, "Remove notes.txt");
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks before reloading during a chat voice recording and keeps recording if declined", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const recorder = await startRecording(container);
+        recorder.emitData("recorded audio");
+        expect(recorder.state).toBe("recording");
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(recorder.state).toBe("recording");
+        expect(harness.streams[0].track.stop).not.toHaveBeenCalled();
+
+        await select(client, "B");
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await click(container, "Cancel voice note");
+        await advance(1);
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("Composer voice recording", () => {

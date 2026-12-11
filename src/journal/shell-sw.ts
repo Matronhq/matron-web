@@ -15,6 +15,13 @@ Please see LICENSE files in the repository root for full details.
 /** Cache names start with this; a new build's name differs, and the old caches are dropped on activate. */
 export const SHELL_CACHE_PREFIX = "matron-shell-";
 
+/** The main JS and CSS content hashes in the page or the worker's shell list. */
+export function entryVersion(text: string): string | undefined {
+    const script = /\/main\.([0-9a-f]{8,})\.js\b/.exec(text)?.[1];
+    const style = /\/main\.([0-9a-f]{8,})\.css\b/.exec(text)?.[1];
+    return script && `${script}:${style ?? ""}`;
+}
+
 export type ShellRequestKind = "page" | "asset" | null;
 
 /**
@@ -117,7 +124,7 @@ export function installShellHandlers(scope: ShellWorkerScope, shell: readonly st
         const kind = shellRequestKind(event.request, scope.registration.scope);
         if (kind === "page") {
             event.respondWith(
-                scope.fetch(event.request).catch(async (error: unknown) => {
+                scope.fetch(event.request, { cache: "reload" }).catch(async (error: unknown) => {
                     const cache = await scope.caches.open(cacheName);
                     const page = await cache.match(pageUrl);
                     if (page) return page;

@@ -112,6 +112,7 @@ export class VoiceNoteSession {
     private waveformActive = false;
     private sending: VoiceNoteTarget | null = null;
     private sendsInFlight = 0;
+    private trackerSendsInFlight = 0;
     private failures: VoiceNoteFailure[] = [];
     private readonly failedNotes = new Map<number, { blob: Blob; start: VoiceNoteStart; sessionGen: number }>();
     private nextFailureId = 1;
@@ -158,6 +159,14 @@ export class VoiceNoteSession {
     };
 
     public readonly getSnapshot = (): VoiceNoteSnapshot => this.snapshot;
+
+    public get shouldConfirmReload(): boolean {
+        return (
+            this.voiceState === "recording" ||
+            this.trackerSendsInFlight > 0 ||
+            this.failures.some((failure) => failure.target.kind === "item")
+        );
+    }
 
     /** The live analyser for a waveform, while one could be built. */
     public get analyser(): AnalyserNode | null {
@@ -289,8 +298,8 @@ export class VoiceNoteSession {
     public retry(id: number): void {
         const note = this.failedNotes.get(id);
         if (!note) return;
-        this.forget(id);
         this.deliver(note.blob, note.start, note.sessionGen, true);
+        this.forget(id);
     }
 
     /** Gives up on a failed note. */
@@ -307,6 +316,7 @@ export class VoiceNoteSession {
         this.failedNotes.clear();
         this.sending = null;
         this.sendsInFlight = 0;
+        this.trackerSendsInFlight = 0;
         this.emit();
     }
 
@@ -440,9 +450,8 @@ export class VoiceNoteSession {
                 this.fail("The microphone stopped.");
                 return;
             }
-            this.setIdle();
             this.addFailure(blob, start, capturedSessionGen, "The microphone stopped before it was sent.");
-            this.emit();
+            this.setIdle();
             return;
         }
 
@@ -488,16 +497,23 @@ export class VoiceNoteSession {
             const surface = [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
             deliver = (away ? undefined : surface?.deliver) ?? start.deliverAway ?? start.deliver;
         }
-        const outcome = deliver(blob, context);
-        if (!outcome) return;
         const resetGen = this.resetGen;
-        this.sendsInFlight += 1;
-        this.sending = start;
-        this.emit();
+        const tracker = start.kind === "item";
+        if (tracker) this.trackerSendsInFlight += 1;
+        const outcome = deliver(blob, context);
+        if (!outcome) {
+            if (tracker) this.trackerSendsInFlight -= 1;
+            return;
+        }
+        if (!tracker) {
+            this.sendsInFlight += 1;
+            this.sending = start;
+            this.emit();
+        }
         const settle = (message: string | null): void => {
             if (resetGen !== this.resetGen) return;
-            this.sendsInFlight -= 1;
-            if (this.sendsInFlight === 0) this.sending = null;
+            if (tracker) this.trackerSendsInFlight -= 1;
+            else if (--this.sendsInFlight === 0) this.sending = null;
             if (message) this.addFailure(blob, start, sessionGen, message);
             this.emit();
         };

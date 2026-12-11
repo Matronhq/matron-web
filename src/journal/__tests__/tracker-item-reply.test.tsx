@@ -14,9 +14,11 @@ Please see LICENSE files in the repository root for full details.
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import { BEFORE_UPDATE_RELOAD } from "../app-worker";
 import type { MatronJournalClient, TrackerCommentOutcome } from "../client";
 import type { TrackerAttachment } from "../types";
 import { ItemDetail } from "../tracker/ItemDetail";
+import { VoiceNoteBar } from "../voice-recorder";
 import { fakeSeen, type FakeSeen, trackerItem } from "./tracker-fixtures";
 
 interface Deferred<T> {
@@ -102,6 +104,7 @@ class MockRecorder {
 
 const track = { stop: jest.fn() };
 const stream = { getTracks: () => [track] } as unknown as MediaStream;
+const roots = new Set<Root>();
 
 async function mount(element: React.ReactElement): Promise<{ container: HTMLDivElement; root: Root }> {
     const container = document.createElement("div");
@@ -109,6 +112,7 @@ async function mount(element: React.ReactElement): Promise<{ container: HTMLDivE
     let root!: Root;
     await act(async () => {
         root = createRoot(container);
+        roots.add(root);
         root.render(element);
     });
     return { container, root };
@@ -160,6 +164,8 @@ const chips = (container: HTMLElement): string[] =>
         (chip) => chip.querySelector(".mj_TrackerComposer_chipName")?.textContent ?? "",
     );
 
+const canReload = (): boolean => window.dispatchEvent(new Event(BEFORE_UPDATE_RELOAD, { cancelable: true }));
+
 /** Records a voice note and stops it with "send"; resolves once the recorder has finalized. */
 async function recordVoiceNote(container: HTMLElement): Promise<void> {
     await click(container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_mic"));
@@ -186,6 +192,8 @@ describe("ItemDetail reply box", () => {
     });
 
     afterEach(() => {
+        act(() => roots.forEach((root) => root.unmount()));
+        roots.clear();
         Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: realMediaDevices });
         delete (window as unknown as { MediaRecorder?: unknown }).MediaRecorder;
         document.body.innerHTML = "";
@@ -198,6 +206,32 @@ describe("ItemDetail reply box", () => {
         await type(container, "some words");
         expect(container.querySelector(".mj_TrackerComposer_mic")).not.toBeNull();
         expect(sendButton(container)).not.toBeNull();
+    });
+
+    it("guards update reload while a tracker reply or attachment is unsent", async () => {
+        const client = fakeClient();
+        const { container, root } = await mount(
+            <ItemDetail
+                item={trackerItem({ num: 12 })}
+                comments={[]}
+                client={client as unknown as MatronJournalClient}
+                onBack={jest.fn()}
+            />,
+        );
+        try {
+            expect(canReload()).toBe(true);
+            await type(container, "draft");
+            expect(canReload()).toBe(false);
+            await type(container, "");
+            await pick(container, [new File(["contents"], "draft.txt", { type: "text/plain" })]);
+            expect(canReload()).toBe(false);
+            expect(chips(container)).toEqual(["draft.txt"]);
+            await click(sendButton(container));
+            expect(canReload()).toBe(true);
+        } finally {
+            await act(async () => root.unmount());
+        }
+        expect(canReload()).toBe(true);
     });
 
     it("stages picked files in a tray above the box, each removable", async () => {
@@ -622,6 +656,55 @@ describe("ItemDetail reply box", () => {
     });
 
     describe("voice note", () => {
+        it.each(["Retry", "Discard"])(
+            "guards interrupted tracker recordings until %s resolves them",
+            async (action) => {
+                const client = fakeClient();
+                const { container: bar } = await mount(<VoiceNoteBar client={client} onOpen={jest.fn()} />);
+                const container = await renderItem(client);
+                await click(container.querySelector(".mj_TrackerComposer_mic"));
+                await act(async () => {
+                    MockRecorder.last!.stop(); // The microphone stopped without the user choosing Send.
+                    await new Promise((done) => setTimeout(done, 5));
+                });
+                expect(client.uploadTrackerAttachment).not.toHaveBeenCalled();
+                expect(bar.textContent).toContain("The microphone stopped before it was sent.");
+                expect(canReload()).toBe(false);
+                const upload = deferred<TrackerAttachment | null>();
+                client.uploadTrackerAttachment.mockImplementationOnce(() => upload.promise);
+                await click(
+                    Array.from(bar.querySelectorAll("button")).find((button) => button.textContent === action)!,
+                );
+                if (action === "Retry") {
+                    expect(canReload()).toBe(false);
+                    const file = client.uploadTrackerAttachment.mock.calls[0][0] as File;
+                    await act(async () => upload.resolve(uploaded(file)));
+                    expect(client.postTrackerComment).toHaveBeenCalledTimes(1);
+                }
+                expect(canReload()).toBe(true);
+            },
+        );
+
+        it("guards tracker voice replies until the send finishes", async () => {
+            const client = fakeClient();
+            await mount(<VoiceNoteBar client={client} onOpen={jest.fn()} />);
+            const container = await renderItem(client);
+            await type(container, "listen to this");
+            const upload = deferred<TrackerAttachment | null>();
+            const post = deferred<TrackerCommentOutcome>();
+            client.uploadTrackerAttachment.mockImplementationOnce(() => upload.promise);
+            client.postTrackerComment.mockImplementationOnce(() => post.promise);
+            await recordVoiceNote(container);
+            expect(input(container).value).toBe("");
+            expect(canReload()).toBe(false);
+            const file = client.uploadTrackerAttachment.mock.calls[0][0] as File;
+            await act(async () => upload.resolve(uploaded(file)));
+            expect(client.postTrackerComment).toHaveBeenCalledTimes(1);
+            expect(canReload()).toBe(false);
+            await act(async () => post.resolve({ ok: true }));
+            expect(canReload()).toBe(true);
+        });
+
         it("sends one comment: the typed text as body, the voice note first, then the staged files", async () => {
             const client = fakeClient();
             const container = await renderItem(client);
@@ -725,6 +808,7 @@ describe("ItemDetail reply box", () => {
             // The recording comes back too, first in the tray, so it can be sent again.
             expect(chips(container)).toEqual(["voice-note.webm", "a.png"]);
             expect(container.querySelector(".mj_VoiceError")?.textContent).toContain("Couldn't send the voice note");
+            expect(canReload()).toBe(false);
         });
 
         it("does not overwrite text typed while the failed send was in flight", async () => {
