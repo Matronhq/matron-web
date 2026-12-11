@@ -5,13 +5,14 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
-import React, { act, useRef } from "react";
+import React, { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { MatronJournalClient } from "../../../src/journal/client";
 import { HeaderShell, MatronApp, useAdaptiveHeader } from "../../../src/journal/components";
 import { useDismissablePopover } from "../../../src/journal/use-dismissable-popover";
 import type { ClientState, Conversation, Session } from "../../../src/journal/types";
+import { expectPopoverTapAndMouseToggle, pointerMouse } from "./popover-test-utils";
 
 jest.mock("../../../res/matron-logo-simple.svg", () => "matron-logo.svg");
 
@@ -100,23 +101,39 @@ function signedInClient(): MatronJournalClient {
 function Probe({ close, open = true }: { close: () => void; open?: boolean }): React.ReactElement {
     const openerRef = useRef<HTMLButtonElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
-    useDismissablePopover(open, close, { openerRef, panelRef });
+    const [clickedOpen, setClickedOpen] = useState(false);
+    const { openingProps } = useDismissablePopover(open || clickedOpen, close, { openerRef, panelRef }, setClickedOpen);
     return React.createElement(
         React.Fragment,
         null,
-        React.createElement("button", { ref: openerRef }, "Open"),
+        React.createElement(
+            "button",
+            {
+                ...openingProps,
+            },
+            "Open",
+        ),
         React.createElement("div", { ref: panelRef }, "Panel", React.createElement("span", null, "Panel child")),
     );
 }
 
-async function mountProbe(close = jest.fn()): Promise<MountedProbe> {
+async function mountProbe(close: () => void = jest.fn(), open = true): Promise<MountedProbe> {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
     const mounted = { container, root };
     mountedProbes.push(mounted);
-    await act(async () => root.render(React.createElement(Probe, { close })));
+    await act(async () => root.render(React.createElement(Probe, { close, open })));
     return mounted;
+}
+
+async function mountTapProbe(close: () => void): Promise<void> {
+    const { container } = await mountProbe(close, false);
+    const opener = container.querySelector("button")!;
+    await act(async () => {
+        opener.dispatchEvent(pointerMouse("pointerdown", 100, 200, "touch"));
+        opener.dispatchEvent(pointerMouse("click", 100, 200));
+    });
 }
 
 function headerProps(
@@ -216,24 +233,124 @@ describe("useDismissablePopover", () => {
         const close = jest.fn();
         const { container } = await mountProbe(close);
         const opener = container.querySelector("button")!;
+        const focus = jest.spyOn(opener, "focus");
         container.querySelector<HTMLElement>("div")!.focus();
 
         await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })));
 
         expect(close).toHaveBeenCalledTimes(1);
         expect(document.activeElement).toBe(opener);
+        expect(focus).toHaveBeenCalledWith({ preventScroll: true });
     });
 
-    it("closes on outside scroll but not scroll inside the panel", async () => {
+    it("ignores stationary scrolls and 2px drift but closes when the anchor moves", async () => {
+        let x = 20;
+        let y = 40;
+        jest.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+            x,
+            y,
+            left: x,
+            top: y,
+            right: x + 30,
+            bottom: y + 20,
+            width: 30,
+            height: 20,
+            toJSON: () => ({}),
+        }));
         const close = jest.fn();
         const { container } = await mountProbe(close);
         const panelChild = container.querySelector("span")!;
 
+        await act(async () => document.dispatchEvent(new Event("scroll")));
+        await act(async () => container.dispatchEvent(new Event("scroll")));
+        y += 2;
+        await act(async () => document.body.dispatchEvent(new Event("scroll")));
+        expect(close).not.toHaveBeenCalled();
+
+        // A scroll inside the panel should never dismiss it, even after a layout change.
+        x += 3;
         await act(async () => panelChild.dispatchEvent(new Event("scroll")));
         expect(close).not.toHaveBeenCalled();
 
         await act(async () => document.body.dispatchEvent(new Event("scroll")));
         expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["mouse", "touch", "pen", "keyboard", "canceled touch"])(
+        "scopes the compatibility guard to a %s opening press",
+        async (input) => {
+            const now = jest.spyOn(performance, "now").mockReturnValue(10);
+            const { container } = await mountProbe(undefined, false);
+            const opener = container.querySelector("button")!;
+            await act(async () => {
+                if (input !== "keyboard") {
+                    opener.dispatchEvent(
+                        pointerMouse("pointerdown", 100, 200, input === "canceled touch" ? "touch" : input),
+                    );
+                }
+                if (input === "canceled touch") {
+                    opener.dispatchEvent(pointerMouse("pointercancel", 100, 200, "touch"));
+                }
+                // Safari may report a MouseEvent with no pointerType even after a touch/pen press.
+                opener.dispatchEvent(pointerMouse("click", 100, 200, undefined, input === "keyboard" ? 0 : 1));
+            });
+
+            now.mockReturnValue(110);
+            const guarded = input === "touch" || input === "pen";
+            for (const type of ["mousedown", "click"]) {
+                const event = pointerMouse(type, 100, 200);
+                await act(async () => document.body.dispatchEvent(event));
+                expect(event.defaultPrevented).toBe(guarded);
+            }
+        },
+    );
+
+    it("cancels the delayed mouse sequence within 400ms and 8px of the opening tap", async () => {
+        const now = jest.spyOn(performance, "now").mockReturnValue(10);
+        const close = jest.fn();
+        await mountTapProbe(close);
+        now.mockReturnValue(410);
+        for (const type of ["mousedown", "click"]) {
+            const event = pointerMouse(type, 108, 192);
+            await act(async () => document.body.dispatchEvent(event));
+            expect(event.defaultPrevented).toBe(true);
+        }
+        expect(close).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [411, 100, 200],
+        [100, 109, 200],
+        [100, 100, 191],
+    ])("allows mousedown at %dms at (%d, %d) outside the guard", async (time, x, y) => {
+        const now = jest.spyOn(performance, "now").mockReturnValue(10);
+        await mountTapProbe(jest.fn());
+        now.mockReturnValue(time);
+        const event = pointerMouse("mousedown", x, y);
+        await act(async () => document.body.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(false);
+    });
+
+    it.each(["mouse", "touch", "pen"])("dismisses on a fresh %s press outside during the guard", async (input) => {
+        const now = jest.spyOn(performance, "now").mockReturnValue(10);
+        const close = jest.fn();
+        await mountTapProbe(close);
+        now.mockReturnValue(110);
+        const event = pointerMouse("pointerdown", 100, 200, input);
+        await act(async () => document.body.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(false);
+        expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it("allows keyboard activation during the guard and clears the tap", async () => {
+        jest.spyOn(performance, "now").mockReturnValue(100);
+        await mountTapProbe(jest.fn());
+        const keyboard = pointerMouse("click", 100, 200, undefined, 0);
+        await act(async () => document.body.dispatchEvent(keyboard));
+        expect(keyboard.defaultPrevented).toBe(false);
+        const mouse = pointerMouse("mousedown", 100, 200);
+        await act(async () => document.body.dispatchEvent(mouse));
+        expect(mouse.defaultPrevented).toBe(false);
     });
 
     it("removes all document listeners when closed and unmounted", async () => {
@@ -244,6 +361,9 @@ describe("useDismissablePopover", () => {
         await act(async () => root.render(React.createElement(Probe, { close, open: false })));
 
         expect(removeEventListener).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+        for (const type of ["pointerdown", "mousedown", "click"]) {
+            expect(removeEventListener).toHaveBeenCalledWith(type, expect.any(Function), true);
+        }
         expect(removeEventListener).toHaveBeenCalledWith("keydown", expect.any(Function));
         expect(removeEventListener).toHaveBeenCalledWith("scroll", expect.any(Function), true);
 
@@ -251,7 +371,14 @@ describe("useDismissablePopover", () => {
         await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
         expect(close).not.toHaveBeenCalled();
 
+        await act(async () => root.render(React.createElement(Probe, { close })));
+        removeEventListener.mockClear();
         await act(async () => root.unmount());
+        for (const type of ["pointerdown", "mousedown", "click", "scroll"]) {
+            expect(removeEventListener).toHaveBeenCalledWith(type, expect.any(Function), true);
+        }
+        expect(removeEventListener).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+        expect(removeEventListener).toHaveBeenCalledWith("keydown", expect.any(Function));
         container.remove();
         mountedProbes.splice(
             mountedProbes.findIndex((mounted) => mounted.root === root),
@@ -549,6 +676,43 @@ describe("useAdaptiveHeader", () => {
 });
 
 describe("HeaderShell", () => {
+    it.each([".mj_UsageCluster_collapsed", ".mj_HeaderTitleDisclosure"])(
+        "guards a touch-opened %s without blocking fast mouse toggles",
+        async (selector) => {
+            const { container } = await mountHeader({
+                limits: [{ label: "ctx", percent: 72 }],
+                collapse: { usageCollapsed: true, titleCollapsed: true },
+            });
+            await expectPopoverTapAndMouseToggle(container.querySelector<HTMLButtonElement>(selector)!);
+        },
+    );
+
+    it("arms the touch guard on click even when the disclosure already opened on hover", async () => {
+        const now = jest.spyOn(performance, "now").mockReturnValue(10);
+        const { container } = await mountHeader({
+            limits: [{ label: "ctx", percent: 72 }],
+            collapse: { usageCollapsed: true, titleCollapsed: false },
+        });
+        const trigger = container.querySelector<HTMLButtonElement>(".mj_UsageCluster_collapsed")!;
+        await act(async () => trigger.dispatchEvent(pointerMouse("pointerdown", 100, 200, "touch")));
+        await act(async () =>
+            trigger.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })),
+        );
+        expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+        // The first compatibility mouse sequence produces the opening click, not a ghost click.
+        for (const type of ["mousedown", "click"]) {
+            const event = pointerMouse(type, 100, 200);
+            await act(async () => trigger.dispatchEvent(event));
+            expect(event.defaultPrevented).toBe(false);
+        }
+        expect(document.activeElement).toBe(container.querySelector(".mj_UsagePopover"));
+        now.mockReturnValue(110);
+        const ghost = pointerMouse("click", 100, 200);
+        await act(async () => trigger.dispatchEvent(ghost));
+        expect(ghost.defaultPrevented).toBe(true);
+    });
+
     it("keeps exactly one level-one title heading at every width", async () => {
         // v4: exactly one h1 title at all widths. At <560 the h1 is the disclosure's
         // stable `before` slot (with a full-title tooltip) + a focusable details
