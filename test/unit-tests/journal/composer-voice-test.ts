@@ -545,6 +545,46 @@ describe("Update reload with a chat composer", () => {
     );
 });
 
+describe("Update reload after a failed chat voice-note save", () => {
+    it("asks before discarding a voice note the outbox couldn't save until it is dismissed", async () => {
+        const client = makeClient();
+        const database = internals(client).database as Record<string, unknown>;
+        database.addToOutbox = jest.fn().mockRejectedValue(new DOMException("quota", "QuotaExceededError"));
+        (internals(client) as unknown as { api: object }).api = {};
+        database.deleteOutboxRow = jest.fn().mockResolvedValue(undefined);
+        const { container } = await renderComposer(false, client);
+        const reload = jest.fn();
+        const confirm = jest.fn(() => false);
+        const win = {
+            navigator: {},
+            dispatchEvent: window.dispatchEvent.bind(window),
+            location: { reload },
+            confirm,
+        } as unknown as Window;
+        const attempt = () => reloadAppVersion(win, "1234abcd:", new AbortController().signal);
+        const recorder = await startRecording(container);
+        recorder.emitData("recorded audio");
+        await click(container, "Stop and send voice message");
+        await advance(0);
+
+        expect(database.addToOutbox).toHaveBeenCalledTimes(1);
+        expect(client.hasUnsavedAttachments()).toBe(true);
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+
+        const failed = client.getSnapshot().pendingMessages.find((message) => message.errorKind === "storage_failed");
+        expect(failed?.canRetry).toBe(true);
+        await act(async () => client.dismissAttachment(failed!.localId));
+        expect(client.hasUnsavedAttachments()).toBe(false);
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("reloading");
+        });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe("Composer voice recording", () => {
     it("disables voice capture with a browser-unsupported tooltip when capability is missing", async () => {
         Object.defineProperty(window, "MediaRecorder", { configurable: true, value: undefined });

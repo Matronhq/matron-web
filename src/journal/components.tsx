@@ -7895,11 +7895,15 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     useEffect(() => notificationsFor(client).start(), [client]);
     const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
     const flushPendingDraftRef = useRef<(() => void) | null>(null);
-    // Staged files and memory-only drafts can outlive the open conversation.
+    // Staged files, unsaved drafts and attachments the outbox couldn't save outlive the open conversation.
     useEffect(() => {
         const guard = (event: Event): void => {
             flushPendingDraftRef.current?.();
-            if (drafts.hasMemoryOnlyDrafts() || Object.keys(client.getSnapshot().composerAttachments).length)
+            if (
+                drafts.hasMemoryOnlyDrafts() ||
+                client.hasUnsavedAttachments() ||
+                Object.keys(client.getSnapshot().composerAttachments).length
+            )
                 event.preventDefault();
         };
         window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
