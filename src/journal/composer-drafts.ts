@@ -17,6 +17,8 @@ export interface DraftStore {
     persist(convoId: string): void;
     clear(convoId: string): void;
     durability(convoId: string): "ok" | "non-durable";
+    /** Check after flushing pending edits. */
+    hasMemoryOnlyDrafts(): boolean;
 }
 
 const NOOP: DraftStore = {
@@ -25,6 +27,7 @@ const NOOP: DraftStore = {
     persist: () => undefined,
     clear: () => undefined,
     durability: () => "ok",
+    hasMemoryOnlyDrafts: () => false,
 };
 
 function parseMap(raw: string): Record<string, string> | undefined {
@@ -217,6 +220,12 @@ export function makeDraftStore(session: Session | undefined): DraftStore {
         },
         durability(convoId) {
             return durabilityByConvo.get(convoId) ?? "ok";
+        },
+        hasMemoryOnlyDrafts() {
+            for (const [convoId, text] of mem) {
+                if (durabilityByConvo.get(convoId) === "non-durable" && text.trim()) return true;
+            }
+            return false;
         },
     };
 }

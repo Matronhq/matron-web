@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import { AgentSpawnCard, type AgentSpawnDecision, isAnswerableAgentSpawn } from "../agent-spawn-card";
 import { JOURNAL_ATTACHMENTS_MAX, JOURNAL_BODY_MAX, bodyTooLongMessage } from "../api";
+import { BEFORE_UPDATE_RELOAD } from "../app-worker";
 import { type MatronJournalClient, type TrackerCommentOutcome, voiceNoteFile } from "../client";
 import { copyText } from "../clipboard";
 import { stopSpawnedSession } from "../coordinator-consent";
@@ -1063,7 +1064,7 @@ export function ItemDetail({
     // Either way the retry is the same comment under the same key with the same uploaded blob refs
     // (the recording's upload is remembered under its staged id), so an ambiguous delivery is not
     // duplicated.
-    const sendVoiceNote = async (blob: Blob): Promise<void> => {
+    const sendVoiceNote = async (blob: Blob): Promise<null> => {
         const recording = stageFile(voiceNoteFile(blob));
         const takeDraft = !busyRef.current && stagedRef.current.length < JOURNAL_ATTACHMENTS_MAX;
         const body = takeDraft ? replyRef.current.trim() : "";
@@ -1089,17 +1090,22 @@ export function ItemDetail({
         if (outcome.ok) {
             forgetSent(parts);
             draftKeysRef.current.delete(draft);
-            return;
+            return null;
         }
+        // The reload guard can run before React commits the restored draft.
         if (takeDraft) {
             rememberAttempted(body, parts);
+            stagedRef.current = [...parts, ...stagedRef.current];
             setStaged((current) => [...parts, ...current]);
             if (body && !replyRef.current.trim()) setReply(body);
         } else {
             draftKeysRef.current.delete(draft);
-            setHeldVoice((current) => [...current, { entry: recording, key }]);
+            const held = { entry: recording, key };
+            heldVoiceRef.current = [...heldVoiceRef.current, held];
+            setHeldVoice((current) => [...current, held]);
         }
         voice.reportSendFailure(voiceFailureMessage(outcome));
+        return null;
     };
     const retryHeldVoice = async (held: HeldVoiceNote): Promise<void> => {
         if (busy) return;
@@ -1128,10 +1134,18 @@ export function ItemDetail({
     const voice = useVoiceRecorder({
         contextKey: String(item.num),
         client,
-        onRecorded: (blob) => void sendVoiceNote(blob),
+        onRecorded: sendVoiceNote,
         kind: "item",
         title: item.title || `#${item.num}`,
     });
+    useEffect(() => {
+        const guard = (event: Event): void => {
+            if (replyRef.current.trim() || stagedRef.current.length || heldVoiceRef.current.length)
+                event.preventDefault();
+        };
+        window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
+        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+    }, []);
 
     // A tap on a comment's button is a comment whose body is the label, addressed to the asking
     // comment. Same retry rule as a typed reply: a tap that failed keeps its key, so tapping the same

@@ -2189,6 +2189,14 @@ export class MatronJournalClient {
         return await this.sendAttachment(voiceNoteFile(blob), cid, caption?.trim() || undefined, sessionGen, true);
     }
 
+    /** An attachment the outbox couldn't save, still held in memory for Retry: a reload would lose it. */
+    public hasUnsavedAttachments(): boolean {
+        for (const message of this.transientAttachmentErrors.values()) {
+            if (message.canRetry) return true;
+        }
+        return false;
+    }
+
     public async retryAttachment(localId: string): Promise<void> {
         if (this.dismissedAttachments.has(localId) || this.retryingAttachments.has(localId)) return;
         this.retryingAttachments.add(localId);

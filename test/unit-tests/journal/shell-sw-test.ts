@@ -35,6 +35,7 @@ describe("shellRequestKind", () => {
             scopeUrl + "journal",
             scopeUrl + "api/items",
             scopeUrl + "config.json",
+            scopeUrl + "index.html?build-check=1-1",
             scopeUrl + "version",
             scopeUrl + "sw.js",
             scopeUrl + "assets/main.js",
@@ -133,6 +134,18 @@ describe("installShellHandlers", () => {
         installShellHandlers(scope, ["./", "assets/gone.0123abcd.js"], "b");
         await expect(fire("install", {})).rejects.toThrow("could not be fetched");
         expect(stores.get(SHELL_CACHE_PREFIX + "b")?.size ?? 0).toBe(0);
+    });
+
+    it("bypasses the HTTP cache on navigation after a deployment", async () => {
+        const network = jest.fn(async (_url: string, _init?: { cache?: string }) => ({
+            ok: true,
+            type: "basic",
+            body: "fresh",
+        }));
+        const { scope, fire } = fakeWorker(network);
+        installShellHandlers(scope, [], "new");
+        await fire("fetch", { request: get(scopeUrl, "navigate") });
+        expect(network).toHaveBeenCalledWith(scopeUrl, { cache: "reload" });
     });
 
     it("leaves API and journal requests to the network and caches nothing for them", async () => {

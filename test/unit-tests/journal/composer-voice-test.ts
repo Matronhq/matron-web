@@ -9,7 +9,9 @@ import { TextEncoder as NodeTextEncoder } from "node:util";
 import React, { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import { reloadAppVersion } from "../../../src/journal/app-worker";
 import { MatronJournalClient } from "../../../src/journal/client";
+import { makeDraftStore, MAX_DRAFT_BYTES } from "../../../src/journal/composer-drafts";
 import { MatronApp } from "../../../src/journal/components";
 import type { ClientState, Conversation, PendingMessage, Session } from "../../../src/journal/types";
 
@@ -378,6 +380,209 @@ afterEach(async () => {
     } else {
         Reflect.deleteProperty(window, "cancelAnimationFrame");
     }
+});
+
+describe("Update reload with a chat composer", () => {
+    function reloadPage() {
+        const reload = jest.fn();
+        const confirm = jest.fn(() => false);
+        const win = {
+            navigator: {},
+            dispatchEvent: window.dispatchEvent.bind(window),
+            location: { reload },
+            confirm,
+        } as unknown as Window;
+        return { reload, confirm, attempt: () => reloadAppVersion(win, "1234abcd:", new AbortController().signal) };
+    }
+
+    it("asks before discarding an oversized draft in another conversation", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const draft = "x".repeat(MAX_DRAFT_BYTES + 1);
+        await typeDraft(container, draft);
+        await select(client, "B");
+        expect(composerTextarea(container).value).toBe("");
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        await select(client, "A");
+        expect(composerTextarea(container).value).toBe(draft);
+    });
+
+    it("flushes a pending draft and reloads without confirmation when it is saved", async () => {
+        const { container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        await typeDraft(container, "pending draft");
+        expect(makeDraftStore(SESSION).read("A").text).toBe("");
+
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("reloading");
+        });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(makeDraftStore(SESSION).read("A").text).toBe("pending draft");
+    });
+
+    it("asks before discarding a draft if its pending write fails", async () => {
+        const { container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        await typeDraft(container, "pending draft");
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("quota", "QuotaExceededError");
+        });
+
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("cancelled");
+        });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(composerTextarea(container).value).toBe("pending draft");
+        expect(makeDraftStore(SESSION).read("A").text).toBe("");
+    });
+
+    it("asks before reloading with a staged chat attachment and keeps it if declined", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+        const picker = container.querySelector<HTMLInputElement>('.mj_Composer input[type="file"]')!;
+        Object.defineProperty(picker, "files", { value: [file] });
+        await act(async () => picker.dispatchEvent(new Event("change", { bubbles: true })));
+        expect(button(container, "Remove notes.txt")).toBeTruthy();
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(client.getSnapshot().composerAttachments.A[0].file).toBe(file);
+
+        await select(client, "B");
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await select(client, "A");
+        await click(container, "Remove notes.txt");
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks before reloading during a chat voice recording and keeps recording if declined", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const recorder = await startRecording(container);
+        recorder.emitData("recorded audio");
+        expect(recorder.state).toBe("recording");
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(recorder.state).toBe("recording");
+        expect(harness.streams[0].track.stop).not.toHaveBeenCalled();
+
+        await select(client, "B");
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await click(container, "Cancel voice note");
+        await advance(1);
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["Retry", "Discard"])("guards an interrupted chat recording until %s resolves it", async (action) => {
+        const client = makeClient();
+        const upload = deferred<"sent">();
+        const sendVoiceNote = jest.spyOn(client, "sendVoiceNote").mockReturnValue(upload.promise);
+        const { container } = await renderComposer(false, client);
+        const { reload, confirm, attempt } = reloadPage();
+        await startRecording(container);
+        await act(async () => harness.streams[0].track.end());
+        await advance(0);
+
+        expect(sendVoiceNote).not.toHaveBeenCalled();
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(indicatorText(container)).toContain("The microphone stopped before it was sent.");
+
+        const resolveRecording = Array.from(
+            container.querySelectorAll<HTMLButtonElement>(".mj_VoiceNoteBar button"),
+        ).find((candidate) => candidate.textContent === action)!;
+        await act(async () => resolveRecording.click());
+        if (action === "Retry") {
+            expect(sendVoiceNote).toHaveBeenCalledTimes(1);
+            await expect(attempt()).resolves.toBe("cancelled");
+            await act(async () => upload.resolve("sent"));
+        }
+
+        expect(indicatorText(container)).toBeNull();
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(action === "Retry" ? 2 : 1);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["composer", "voice bar"])(
+        "guards a chat recording sent from the %s until the send finishes",
+        async (source) => {
+            const client = makeClient();
+            const upload = deferred<"sent">();
+            const sendVoiceNote = jest.spyOn(client, "sendVoiceNote").mockReturnValue(upload.promise);
+            const { container } = await renderComposer(false, client);
+            const { reload, confirm, attempt } = reloadPage();
+            await startRecording(container);
+            if (source === "voice bar") await select(client, "B");
+            await click(container, source === "composer" ? "Stop and send voice message" : "Send voice note");
+            await advance(0);
+
+            expect(sendVoiceNote).toHaveBeenCalledTimes(1);
+            if (source === "voice bar") expect(indicatorText(container)).toContain("Sending voice note…");
+            else expect(indicatorText(container)).toBeNull();
+            await expect(attempt()).resolves.toBe("cancelled");
+            expect(reload).not.toHaveBeenCalled();
+
+            await act(async () => upload.resolve("sent"));
+            await expect(attempt()).resolves.toBe("reloading");
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(reload).toHaveBeenCalledTimes(1);
+        },
+    );
+});
+
+describe("Update reload after a failed chat voice-note save", () => {
+    it("asks before discarding a voice note the outbox couldn't save until it is dismissed", async () => {
+        const client = makeClient();
+        const database = internals(client).database as Record<string, unknown>;
+        database.addToOutbox = jest.fn().mockRejectedValue(new DOMException("quota", "QuotaExceededError"));
+        (internals(client) as unknown as { api: object }).api = {};
+        database.deleteOutboxRow = jest.fn().mockResolvedValue(undefined);
+        const { container } = await renderComposer(false, client);
+        const reload = jest.fn();
+        const confirm = jest.fn(() => false);
+        const win = {
+            navigator: {},
+            dispatchEvent: window.dispatchEvent.bind(window),
+            location: { reload },
+            confirm,
+        } as unknown as Window;
+        const attempt = () => reloadAppVersion(win, "1234abcd:", new AbortController().signal);
+        const recorder = await startRecording(container);
+        recorder.emitData("recorded audio");
+        await click(container, "Stop and send voice message");
+        await advance(0);
+
+        expect(database.addToOutbox).toHaveBeenCalledTimes(1);
+        expect(client.hasUnsavedAttachments()).toBe(true);
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+
+        const failed = client.getSnapshot().pendingMessages.find((message) => message.errorKind === "storage_failed");
+        expect(failed?.canRetry).toBe(true);
+        await act(async () => client.dismissAttachment(failed!.localId));
+        expect(client.hasUnsavedAttachments()).toBe(false);
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("reloading");
+        });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("Composer voice recording", () => {

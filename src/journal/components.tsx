@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import matronLogo from "../../res/matron-logo-simple.svg";
 import { namedPastedFiles } from "./pasted-files";
+import { UpdatePrompt } from "./update-check";
 import { leaveResetPage, takeResetLink, useForgotPasswordEnabled } from "./reset-link";
 // Loaded for its side effect: applies the saved theme and follows the system setting from first paint on.
 import "./theme";
@@ -31,6 +32,7 @@ import {
     PromptTerminalGlyph,
 } from "./agent-spawn-card";
 import { INITIAL_SGR_STATE, parseAnsi, stripLeadingSgrFragment } from "./ansi";
+import { BEFORE_UPDATE_RELOAD } from "./app-worker";
 import {
     agentChatAnswersScope,
     agentChatCardKey,
@@ -6964,6 +6966,7 @@ function Composer({
     client,
     state,
     drafts,
+    flushPendingDraftRef,
     draftReloadTick,
     reloadDraft,
     sendingConvos,
@@ -6973,6 +6976,7 @@ function Composer({
     client: MatronJournalClient;
     state: ClientState;
     drafts: DraftStore;
+    flushPendingDraftRef: React.RefObject<(() => void) | null>;
     draftReloadTick: number;
     reloadDraft: (conversationId: string) => void;
     sendingConvos: React.RefObject<Set<string>>;
@@ -7010,7 +7014,10 @@ function Composer({
     // it as its caption, so the agent gets both in one turn — unless a text send of it is already
     // in flight. Like the send button, the draft clears as the send starts (the promise below
     // settles only after the upload) and comes back if the voice note couldn't be saved.
-    const onVoiceRecorded = (blob: Blob, { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext): void => {
+    const onVoiceRecorded = async (
+        blob: Blob,
+        { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext,
+    ): Promise<null> => {
         const caption =
             convoIdRef.current === capturedConvo && !sendingConvos.current.has(capturedConvo)
                 ? bodyRef.current.trim()
@@ -7021,16 +7028,14 @@ function Composer({
             sentHistory.record(caption, capturedConvo);
             clearSentDraftRef.current(capturedConvo, draftRevisions.current.get(capturedConvo) ?? 0);
         }
-        const failed = (): void => {
+        const outcome = await client
+            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
+            .catch(() => "persist-failed");
+        if (outcome !== "sent" && outcome !== "persisted-terminal") {
             if (caption) restoreDraftRef.current(capturedConvo, caption);
             voice.reportSendFailure("Couldn't save the recording — try again.");
-        };
-        void client
-            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
-            .then((outcome) => {
-                if (outcome !== "sent" && outcome !== "persisted-terminal") failed();
-            })
-            .catch(failed);
+        }
+        return null;
     };
     const deliverVoiceNoteAway = (blob: Blob, context: VoiceRecordingContext): Promise<string | null> =>
         sendVoiceNoteAway(client, blob, context);
@@ -7079,8 +7084,8 @@ function Composer({
         [cancelDraftDebounce, drafts, syncDurability],
     );
     const flushDraft = useCallback(() => {
+        const cid = draftTimerConvoRef.current ?? prevConvoIdRef.current;
         cancelDraftDebounce();
-        const cid = prevConvoIdRef.current;
         if (cid) {
             drafts.persist(cid);
             syncDurability(cid);
@@ -7109,6 +7114,9 @@ function Composer({
     );
 
     useEffect(() => {
+        flushPendingDraftRef.current = () => {
+            if (draftTimerConvoRef.current) flushDraft();
+        };
         const onVis = (): void => {
             if (document.visibilityState === "hidden") flushDraft();
         };
@@ -7118,8 +7126,9 @@ function Composer({
             window.removeEventListener("pagehide", flushDraft);
             document.removeEventListener("visibilitychange", onVis);
             flushDraft();
+            flushPendingDraftRef.current = null;
         };
-    }, [flushDraft]);
+    }, [flushDraft, flushPendingDraftRef]);
 
     useLayoutEffect(() => {
         const prev = prevConvoIdRef.current;
@@ -7884,6 +7893,22 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     const appContent = useRef<HTMLDivElement>(null);
     // Desktop notifications and the unread count in the title / app badge, while signed in.
     useEffect(() => notificationsFor(client).start(), [client]);
+    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
+    const flushPendingDraftRef = useRef<(() => void) | null>(null);
+    // Staged files, unsaved drafts and attachments the outbox couldn't save outlive the open conversation.
+    useEffect(() => {
+        const guard = (event: Event): void => {
+            flushPendingDraftRef.current?.();
+            if (
+                drafts.hasMemoryOnlyDrafts() ||
+                client.hasUnsavedAttachments() ||
+                Object.keys(client.getSnapshot().composerAttachments).length
+            )
+                event.preventDefault();
+        };
+        window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
+        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+    }, [client, drafts]);
     // A voice note outlives every page but not the signed-in app: leaving it releases the microphone.
     useEffect(() => () => voiceNoteSessionFor(client).reset(), [client]);
     const voiceNoteBarVisible = useVoiceNoteBarVisible(client);
@@ -7897,7 +7922,6 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     // Settings, the tracker and the other sheets load in their own chunks: fetch them once the
     // first screen is up, so they open instantly later.
     useEffect(() => preloadDeferredUi(), []);
-    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
     const sendingConvos = useRef<Set<string>>(new Set());
     const draftRevisions = useRef<Map<string, number>>(new Map());
     // Sent-message recall is per account, like the drafts; it lives for the page session only.
@@ -7998,6 +8022,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
         <MarkdownPreviewContext.Provider value={markdownPreview.context}>
             <TrackerLinkInfoContext.Provider value={trackerLinkInfo}>
                 <div className="mj_App_wrapper">
+                    <UpdatePrompt />
                     <div ref={appContent} className="mj_App">
                         <ConversationList client={client} state={state} width={leftPanel.width} />
                         <div
@@ -8075,6 +8100,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
                                                 client={client}
                                                 state={state}
                                                 drafts={drafts}
+                                                flushPendingDraftRef={flushPendingDraftRef}
                                                 draftReloadTick={draftReloadTicks[state.selectedConversationId] ?? 0}
                                                 reloadDraft={reloadDraft}
                                                 sendingConvos={sendingConvos}
