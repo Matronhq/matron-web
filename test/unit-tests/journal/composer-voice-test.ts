@@ -440,6 +440,62 @@ describe("Update reload with a chat composer", () => {
         expect(confirm).toHaveBeenCalledTimes(2);
         expect(reload).toHaveBeenCalledTimes(1);
     });
+
+    it.each(["Retry", "Discard"])("guards an interrupted chat recording until %s resolves it", async (action) => {
+        const client = makeClient();
+        const upload = deferred<"sent">();
+        const sendVoiceNote = jest.spyOn(client, "sendVoiceNote").mockReturnValue(upload.promise);
+        const { container } = await renderComposer(false, client);
+        const { reload, confirm, attempt } = reloadPage();
+        await startRecording(container);
+        await act(async () => harness.streams[0].track.end());
+        await advance(0);
+
+        expect(sendVoiceNote).not.toHaveBeenCalled();
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(indicatorText(container)).toContain("The microphone stopped before it was sent.");
+
+        const resolveRecording = Array.from(container.querySelectorAll<HTMLButtonElement>(".mj_VoiceNoteBar button")).find(
+            (candidate) => candidate.textContent === action,
+        )!;
+        await act(async () => resolveRecording.click());
+        if (action === "Retry") {
+            expect(sendVoiceNote).toHaveBeenCalledTimes(1);
+            await expect(attempt()).resolves.toBe("cancelled");
+            await act(async () => upload.resolve("sent"));
+        }
+
+        expect(indicatorText(container)).toBeNull();
+        await expect(attempt()).resolves.toBe("reloading");
+        expect(confirm).toHaveBeenCalledTimes(action === "Retry" ? 2 : 1);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["composer", "voice bar"])(
+        "guards a chat recording sent from the %s until the send finishes",
+        async (source) => {
+            const client = makeClient();
+            const upload = deferred<"sent">();
+            const sendVoiceNote = jest.spyOn(client, "sendVoiceNote").mockReturnValue(upload.promise);
+            const { container } = await renderComposer(false, client);
+            const { reload, confirm, attempt } = reloadPage();
+            await startRecording(container);
+            if (source === "voice bar") await select(client, "B");
+            await click(container, source === "composer" ? "Stop and send voice message" : "Send voice note");
+            await advance(0);
+
+            expect(sendVoiceNote).toHaveBeenCalledTimes(1);
+            if (source === "voice bar") expect(indicatorText(container)).toContain("Sending voice note…");
+            else expect(indicatorText(container)).toBeNull();
+            await expect(attempt()).resolves.toBe("cancelled");
+            expect(reload).not.toHaveBeenCalled();
+
+            await act(async () => upload.resolve("sent"));
+            await expect(attempt()).resolves.toBe("reloading");
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(reload).toHaveBeenCalledTimes(1);
+        },
+    );
 });
 
 describe("Composer voice recording", () => {

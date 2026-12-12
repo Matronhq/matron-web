@@ -7012,7 +7012,10 @@ function Composer({
     // it as its caption, so the agent gets both in one turn — unless a text send of it is already
     // in flight. Like the send button, the draft clears as the send starts (the promise below
     // settles only after the upload) and comes back if the voice note couldn't be saved.
-    const onVoiceRecorded = (blob: Blob, { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext): void => {
+    const onVoiceRecorded = async (
+        blob: Blob,
+        { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext,
+    ): Promise<null> => {
         const caption =
             convoIdRef.current === capturedConvo && !sendingConvos.current.has(capturedConvo)
                 ? bodyRef.current.trim()
@@ -7023,16 +7026,14 @@ function Composer({
             sentHistory.record(caption, capturedConvo);
             clearSentDraftRef.current(capturedConvo, draftRevisions.current.get(capturedConvo) ?? 0);
         }
-        const failed = (): void => {
+        const outcome = await client
+            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
+            .catch(() => "persist-failed");
+        if (outcome !== "sent" && outcome !== "persisted-terminal") {
             if (caption) restoreDraftRef.current(capturedConvo, caption);
             voice.reportSendFailure("Couldn't save the recording — try again.");
-        };
-        void client
-            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
-            .then((outcome) => {
-                if (outcome !== "sent" && outcome !== "persisted-terminal") failed();
-            })
-            .catch(failed);
+        }
+        return null;
     };
     const deliverVoiceNoteAway = (blob: Blob, context: VoiceRecordingContext): Promise<string | null> =>
         sendVoiceNoteAway(client, blob, context);

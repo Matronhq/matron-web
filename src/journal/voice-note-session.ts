@@ -31,8 +31,8 @@ export interface VoiceRecordingContext {
 }
 
 /**
- * Sends a finished recording. A surface's own sender reports its failures itself (void); the
- * fallback for a note finished while its surface is gone resolves to a message when it didn't go.
+ * Sends a finished recording. A sender that handles its own failures returns void or resolves
+ * to null. A failure message asks the session to keep the recording for Retry.
  */
 export type VoiceNoteDeliver = (blob: Blob, context: VoiceRecordingContext) => Promise<string | null> | void;
 
@@ -112,7 +112,7 @@ export class VoiceNoteSession {
     private waveformActive = false;
     private sending: VoiceNoteTarget | null = null;
     private sendsInFlight = 0;
-    private trackerSendsInFlight = 0;
+    private indicatorSendsInFlight = 0;
     private failures: VoiceNoteFailure[] = [];
     private readonly failedNotes = new Map<number, { blob: Blob; start: VoiceNoteStart; sessionGen: number }>();
     private nextFailureId = 1;
@@ -161,11 +161,7 @@ export class VoiceNoteSession {
     public readonly getSnapshot = (): VoiceNoteSnapshot => this.snapshot;
 
     public get shouldConfirmReload(): boolean {
-        return (
-            this.voiceState === "recording" ||
-            this.trackerSendsInFlight > 0 ||
-            this.failures.some((failure) => failure.target.kind === "item")
-        );
+        return this.voiceState === "recording" || this.sendsInFlight > 0 || this.failedNotes.size > 0;
     }
 
     /** The live analyser for a waveform, while one could be built. */
@@ -316,7 +312,7 @@ export class VoiceNoteSession {
         this.failedNotes.clear();
         this.sending = null;
         this.sendsInFlight = 0;
-        this.trackerSendsInFlight = 0;
+        this.indicatorSendsInFlight = 0;
         this.emit();
     }
 
@@ -493,27 +489,30 @@ export class VoiceNoteSession {
     private deliver(blob: Blob, start: VoiceNoteStart, sessionGen: number, away: boolean): void {
         const context = { contextKey: start.contextKey, sessionGen };
         let deliver = start.deliver;
+        let showSending = false;
         if (start.persistent) {
-            const surface = [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
-            deliver = (away ? undefined : surface?.deliver) ?? start.deliverAway ?? start.deliver;
+            const surface = away
+                ? undefined
+                : [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
+            showSending = !surface;
+            deliver = surface?.deliver ?? start.deliverAway ?? start.deliver;
         }
         const resetGen = this.resetGen;
-        const tracker = start.kind === "item";
-        if (tracker) this.trackerSendsInFlight += 1;
+        this.sendsInFlight += 1;
         const outcome = deliver(blob, context);
         if (!outcome) {
-            if (tracker) this.trackerSendsInFlight -= 1;
+            if (resetGen === this.resetGen) this.sendsInFlight -= 1;
             return;
         }
-        if (!tracker) {
-            this.sendsInFlight += 1;
+        if (showSending && resetGen === this.resetGen) {
+            this.indicatorSendsInFlight += 1;
             this.sending = start;
             this.emit();
         }
         const settle = (message: string | null): void => {
             if (resetGen !== this.resetGen) return;
-            if (tracker) this.trackerSendsInFlight -= 1;
-            else if (--this.sendsInFlight === 0) this.sending = null;
+            this.sendsInFlight -= 1;
+            if (showSending && --this.indicatorSendsInFlight === 0) this.sending = null;
             if (message) this.addFailure(blob, start, sessionGen, message);
             this.emit();
         };
