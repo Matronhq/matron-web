@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { reloadAppVersion } from "../../../src/journal/app-worker";
 import { MatronJournalClient } from "../../../src/journal/client";
+import { makeDraftStore, MAX_DRAFT_BYTES } from "../../../src/journal/composer-drafts";
 import { MatronApp } from "../../../src/journal/components";
 import type { ClientState, Conversation, PendingMessage, Session } from "../../../src/journal/types";
 
@@ -394,6 +395,52 @@ describe("Update reload with a chat composer", () => {
         return { reload, confirm, attempt: () => reloadAppVersion(win, "1234abcd:", new AbortController().signal) };
     }
 
+    it("asks before discarding an oversized draft in another conversation", async () => {
+        const { client, container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        const draft = "x".repeat(MAX_DRAFT_BYTES + 1);
+        await typeDraft(container, draft);
+        await select(client, "B");
+        expect(composerTextarea(container).value).toBe("");
+
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        await select(client, "A");
+        expect(composerTextarea(container).value).toBe(draft);
+    });
+
+    it("flushes a pending draft and reloads without confirmation when it is saved", async () => {
+        const { container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        await typeDraft(container, "pending draft");
+        expect(makeDraftStore(SESSION).read("A").text).toBe("");
+
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("reloading");
+        });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(makeDraftStore(SESSION).read("A").text).toBe("pending draft");
+    });
+
+    it("asks before discarding a draft if its pending write fails", async () => {
+        const { container } = await renderComposer();
+        const { reload, confirm, attempt } = reloadPage();
+        await typeDraft(container, "pending draft");
+        jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+            throw new DOMException("quota", "QuotaExceededError");
+        });
+
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("cancelled");
+        });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+        expect(composerTextarea(container).value).toBe("pending draft");
+        expect(makeDraftStore(SESSION).read("A").text).toBe("");
+    });
+
     it("asks before reloading with a staged chat attachment and keeps it if declined", async () => {
         const { client, container } = await renderComposer();
         const { reload, confirm, attempt } = reloadPage();
@@ -455,9 +502,9 @@ describe("Update reload with a chat composer", () => {
         await expect(attempt()).resolves.toBe("cancelled");
         expect(indicatorText(container)).toContain("The microphone stopped before it was sent.");
 
-        const resolveRecording = Array.from(container.querySelectorAll<HTMLButtonElement>(".mj_VoiceNoteBar button")).find(
-            (candidate) => candidate.textContent === action,
-        )!;
+        const resolveRecording = Array.from(
+            container.querySelectorAll<HTMLButtonElement>(".mj_VoiceNoteBar button"),
+        ).find((candidate) => candidate.textContent === action)!;
         await act(async () => resolveRecording.click());
         if (action === "Retry") {
             expect(sendVoiceNote).toHaveBeenCalledTimes(1);

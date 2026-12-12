@@ -6966,6 +6966,7 @@ function Composer({
     client,
     state,
     drafts,
+    flushPendingDraftRef,
     draftReloadTick,
     reloadDraft,
     sendingConvos,
@@ -6975,6 +6976,7 @@ function Composer({
     client: MatronJournalClient;
     state: ClientState;
     drafts: DraftStore;
+    flushPendingDraftRef: React.RefObject<(() => void) | null>;
     draftReloadTick: number;
     reloadDraft: (conversationId: string) => void;
     sendingConvos: React.RefObject<Set<string>>;
@@ -7082,8 +7084,8 @@ function Composer({
         [cancelDraftDebounce, drafts, syncDurability],
     );
     const flushDraft = useCallback(() => {
+        const cid = draftTimerConvoRef.current ?? prevConvoIdRef.current;
         cancelDraftDebounce();
-        const cid = prevConvoIdRef.current;
         if (cid) {
             drafts.persist(cid);
             syncDurability(cid);
@@ -7112,6 +7114,9 @@ function Composer({
     );
 
     useEffect(() => {
+        flushPendingDraftRef.current = () => {
+            if (draftTimerConvoRef.current) flushDraft();
+        };
         const onVis = (): void => {
             if (document.visibilityState === "hidden") flushDraft();
         };
@@ -7121,8 +7126,9 @@ function Composer({
             window.removeEventListener("pagehide", flushDraft);
             document.removeEventListener("visibilitychange", onVis);
             flushDraft();
+            flushPendingDraftRef.current = null;
         };
-    }, [flushDraft]);
+    }, [flushDraft, flushPendingDraftRef]);
 
     useLayoutEffect(() => {
         const prev = prevConvoIdRef.current;
@@ -7887,14 +7893,18 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     const appContent = useRef<HTMLDivElement>(null);
     // Desktop notifications and the unread count in the title / app badge, while signed in.
     useEffect(() => notificationsFor(client).start(), [client]);
-    // Staged files stay in memory even when their conversation is no longer open.
+    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
+    const flushPendingDraftRef = useRef<(() => void) | null>(null);
+    // Staged files and memory-only drafts can outlive the open conversation.
     useEffect(() => {
         const guard = (event: Event): void => {
-            if (Object.keys(client.getSnapshot().composerAttachments).length) event.preventDefault();
+            flushPendingDraftRef.current?.();
+            if (drafts.hasMemoryOnlyDrafts() || Object.keys(client.getSnapshot().composerAttachments).length)
+                event.preventDefault();
         };
         window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
         return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
-    }, [client]);
+    }, [client, drafts]);
     // A voice note outlives every page but not the signed-in app: leaving it releases the microphone.
     useEffect(() => () => voiceNoteSessionFor(client).reset(), [client]);
     const voiceNoteBarVisible = useVoiceNoteBarVisible(client);
@@ -7908,7 +7918,6 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     // Settings, the tracker and the other sheets load in their own chunks: fetch them once the
     // first screen is up, so they open instantly later.
     useEffect(() => preloadDeferredUi(), []);
-    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
     const sendingConvos = useRef<Set<string>>(new Set());
     const draftRevisions = useRef<Map<string, number>>(new Map());
     // Sent-message recall is per account, like the drafts; it lives for the page session only.
@@ -8087,6 +8096,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
                                                 client={client}
                                                 state={state}
                                                 drafts={drafts}
+                                                flushPendingDraftRef={flushPendingDraftRef}
                                                 draftReloadTick={draftReloadTicks[state.selectedConversationId] ?? 0}
                                                 reloadDraft={reloadDraft}
                                                 sendingConvos={sendingConvos}
