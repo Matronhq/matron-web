@@ -585,6 +585,97 @@ describe("Update reload after a failed chat voice-note save", () => {
     });
 });
 
+describe("Update reload with a file held only in memory", () => {
+    function reloadPage() {
+        const reload = jest.fn();
+        const confirm = jest.fn(() => false);
+        const win = {
+            navigator: {},
+            dispatchEvent: window.dispatchEvent.bind(window),
+            location: { reload },
+            confirm,
+        } as unknown as Window;
+        return { reload, confirm, attempt: () => reloadAppVersion(win, "1234abcd:", new AbortController().signal) };
+    }
+
+    it("asks before discarding an image whose upload failed after its outbox row was saved", async () => {
+        const client = makeClient();
+        const database = internals(client).database as Record<string, unknown>;
+        database.addToOutbox = jest.fn().mockResolvedValue(undefined);
+        database.deleteOutboxRow = jest.fn().mockResolvedValue(undefined);
+        (internals(client) as unknown as { api: object }).api = {
+            uploadMedia: jest.fn().mockRejectedValue(new Error("network down")),
+        };
+        await renderComposer(false, client);
+        const { reload, confirm, attempt } = reloadPage();
+        const image = new File(["pixels"], "shot.png", { type: "image/png" });
+
+        await act(async () => {
+            await client.sendAttachment(image, "A");
+        });
+
+        const saves = (database.addToOutbox as jest.Mock).mock.calls.map(([message]) => message as PendingMessage);
+        const failed = saves.at(-1);
+        expect(failed?.errorKind).toBe("upload_failed");
+        expect(failed?.blobRef).toBeFalsy();
+        expect(client.hasUnsavedAttachments()).toBe(true);
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+
+        await act(async () => client.dismissAttachment(failed!.localId));
+        expect(client.hasUnsavedAttachments()).toBe(false);
+        await act(async () => {
+            await expect(attempt()).resolves.toBe("reloading");
+        });
+        expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps asking while Retry is still writing a failed save to the outbox", async () => {
+        const client = makeClient();
+        const database = internals(client).database as Record<string, unknown>;
+        const retryWrite = deferred<undefined>();
+        database.addToOutbox = jest
+            .fn()
+            .mockRejectedValueOnce(new DOMException("quota", "QuotaExceededError"))
+            .mockReturnValueOnce(retryWrite.promise);
+        database.deleteOutboxRow = jest.fn().mockResolvedValue(undefined);
+        (internals(client) as unknown as { api: object }).api = {
+            uploadMedia: jest.fn(() => new Promise(() => undefined)),
+        };
+        await renderComposer(false, client);
+        const { reload, confirm, attempt } = reloadPage();
+        const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+
+        await act(async () => {
+            await client.sendAttachment(file, "A");
+        });
+        const failed = client.getSnapshot().pendingMessages.find((message) => message.errorKind === "storage_failed");
+        expect(failed?.canRetry).toBe(true);
+
+        let retrying: Promise<void> | undefined;
+        await act(async () => {
+            retrying = client.retryAttachment(failed!.localId);
+            await Promise.resolve();
+        });
+        expect(database.addToOutbox).toHaveBeenCalledTimes(2);
+        expect(client.hasUnsavedAttachments()).toBe(true);
+        await expect(attempt()).resolves.toBe("cancelled");
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+
+        await act(async () => {
+            retryWrite.resolve(undefined);
+            await Promise.resolve();
+        });
+        // Saved again, but the bytes are still only in memory until the upload lands.
+        expect(client.hasUnsavedAttachments()).toBe(true);
+        await act(async () => client.dismissAttachment(failed!.localId));
+        void retrying;
+        expect(client.hasUnsavedAttachments()).toBe(false);
+    });
+});
+
 describe("Composer voice recording", () => {
     it("disables voice capture with a browser-unsupported tooltip when capability is missing", async () => {
         Object.defineProperty(window, "MediaRecorder", { configurable: true, value: undefined });
