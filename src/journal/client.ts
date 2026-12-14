@@ -718,6 +718,7 @@ export class MatronJournalClient {
     // put a closed notice back in For you.
     private inboxPendingWrites = new Map<string, TrackerItem>();
     #trackerMissionsGen = 0;
+    #foregroundMissionsGen = 0;
     #trackerProjectsGen = 0;
     #publishedMissionsGen = 0;
     #publishedProjectsGen = 0;
@@ -4389,8 +4390,16 @@ export class MatronJournalClient {
         // "may be out of date" notice off a list it has not replaced yet.
         // Context reads (bounded by a signal) and inbox rail refreshes do not own the pane's status.
         const foreground = !signal && this.state.trackerView?.view !== "inbox";
-        if (foreground) this.patch({ trackerLoading: true, trackerError: undefined });
+        if (foreground) {
+            this.#foregroundMissionsGen = gen;
+            this.patch({ trackerLoading: true, trackerError: undefined });
+        }
         const settled = foreground ? { trackerLoading: false } : {};
+        // A context read can supersede the list generation; the foreground request still owns the
+        // spinner it started and must clear it when it settles.
+        const releaseLoading = (): void => {
+            if (foreground && this.#foregroundMissionsGen === gen) this.patch(settled);
+        };
         try {
             const { missions } = await abortableRequest(api.missions(undefined, signal), signal);
             if (!validMissions(missions)) throw new Error("Invalid missions");
@@ -4398,18 +4407,25 @@ export class MatronJournalClient {
             signal?.throwIfAborted();
             if (gen > this.#publishedMissionsGen) {
                 this.#publishedMissionsGen = gen;
-                this.#inboxMissionsGen = contextGen;
+                // An older read still publishes for the rail, but only the newest request may mark
+                // the list reusable: a later failure must not be undone by a slower earlier success.
+                if (gen === this.#trackerMissionsGen) this.#inboxMissionsGen = contextGen;
                 this.patch({
                     missions,
                     missionsError: undefined,
                     ...(gen === this.#trackerMissionsGen && settled),
                 });
             }
+            releaseLoading();
             // A newer count-only refresh can supersede the store write without invalidating
             // this batch's relationship data; the context generation guards that separately.
             return missions;
         } catch (error) {
-            if (this.api !== api || this.#trackerMissionsGen !== gen) return;
+            if (this.api !== api) return;
+            if (this.#trackerMissionsGen !== gen) {
+                releaseLoading();
+                return;
+            }
             this.#inboxMissionsGen = -1;
             const message = errorMessage(error);
             this.patch({
@@ -4517,7 +4533,7 @@ export class MatronJournalClient {
             signal?.throwIfAborted();
             if (gen > this.#publishedProjectsGen) {
                 this.#publishedProjectsGen = gen;
-                this.#inboxProjectsGen = contextGen;
+                if (gen === this.#trackerProjectsGen) this.#inboxProjectsGen = contextGen;
                 this.patch({ projects, projectsError: undefined, projectsUnsupported: false });
             }
             return projects;
@@ -6323,8 +6339,10 @@ export class MatronJournalClient {
             if (this.#inboxContextTimer !== undefined) void this.loadInboxContext(false, missionRead);
             else if (this.#inboxContextAbort) {
                 this.#inboxReconnectRead = missionRead;
-                void missionRead.then(() => {
-                    if (this.#inboxReconnectRead === missionRead) this.#inboxReconnectRead = undefined;
+                // Keep a successful read for the trailing batch (a later invalidation clears it);
+                // drop a failed one so the batch retries instead of treating it as a result.
+                void missionRead.then((missions) => {
+                    if (!missions && this.#inboxReconnectRead === missionRead) this.#inboxReconnectRead = undefined;
                 });
             }
         }

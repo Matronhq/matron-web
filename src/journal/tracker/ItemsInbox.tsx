@@ -157,7 +157,7 @@ export function ItemsInbox({
     useEffect(() => {
         client.setInboxContextWanted(contextWanted);
         return () => client.setInboxContextWanted(false);
-    }, [client, contextWanted]);
+    }, [client, contextWanted, chooserOpen]);
     const choose = useCallback(
         (key: string) => {
             setPicked(key);

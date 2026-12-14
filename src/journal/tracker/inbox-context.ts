@@ -109,7 +109,9 @@ export function inboxContext(metadata: InboxPeople, missions: Mission[], project
             for (const c of relations.get("mission:" + (item.mission_id ?? "")) ?? []) add(c, "Shared with");
             for (const c of relations.get("room:" + item.origin_convo_id) ?? []) add(c, "Room with");
             if (item.contributor) add(peer(undefined, item.contributor.name), "Contributed by");
-            for (const link of item.links ?? []) add(links.get(link.url), "Request involving");
+            // Links come from JSON: skip malformed entries rather than failing the whole inbox.
+            for (const link of Array.isArray(item.links) ? item.links : [])
+                if (typeof link?.url === "string") add(links.get(link.url), "Request involving");
             const project = projectById.get(missionProjects.get(item.mission_id ?? "") ?? "");
             if (project) reasons.set(project.key, project.name);
             if (!reasons.size) reasons.set(UNCLASSIFIED, "Unclassified");

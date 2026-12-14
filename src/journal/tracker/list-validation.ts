@@ -40,7 +40,7 @@ function validTrackerRow(row: Mission | Project): boolean {
     );
 }
 
-function uniqueIds(list: (Mission | Project)[]): boolean {
+function uniqueIds(list: { id: string }[]): boolean {
     return new Set(list.map((row) => row.id)).size === list.length;
 }
 
@@ -80,6 +80,8 @@ export function validContext(metadata: InboxPeople & { missions: Mission[]; proj
         ) &&
         rows(metadata.rooms, "id person room_id?") &&
         rows(metadata.sessionShares, "id contact_id? contact?") &&
+        // Ambiguous ids would attach consent links to the wrong person: treat them as unusable.
+        [metadata.contacts, metadata.grants, metadata.rooms, metadata.sessionShares].every(uniqueIds) &&
         validMissions(metadata.missions) &&
         validProjects(metadata.projects)
     );

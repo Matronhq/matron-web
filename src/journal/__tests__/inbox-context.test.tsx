@@ -13,6 +13,7 @@ import { MatronJournalClient } from "../client";
 import { projectsNeedsYou } from "../needs-you";
 import type { ClientState, Grant, InboxPeople, JournalEvent, ServerFrame } from "../types";
 import { inboxContext, UNCLASSIFIED } from "../tracker/inbox-context";
+import { validContext } from "../tracker/list-validation";
 import { ItemsInbox } from "../tracker/ItemsInbox";
 import { trackerItem, trackerMission, trackerProject } from "./tracker-fixtures";
 
@@ -103,6 +104,18 @@ describe("For you context classification", () => {
             ).toBeTruthy();
         }
     });
+    it("skips malformed item links instead of failing the classification", () => {
+        const item = trackerItem({
+            id: "bad-links",
+            num: 9,
+            links: [null, {}, { url: 7 }, { url: "matron://consent/contact/sam" }],
+        } as never);
+        expect([...model.classify(item).keys()]).toEqual(["person:sam"]);
+        expect([...model.classify(trackerItem({ id: "x", num: 10, links: "nope" } as never)).keys()]).toEqual([
+            UNCLASSIFIED,
+        ]);
+    });
+
     it("keeps the room person key when an exact contact becomes available", () => {
         const rooms = [{ id: "new", room_id: "twin", person: "sam" }];
         const before = inboxContext({ ...metadata, contacts: [], rooms }, [], []);
@@ -1005,6 +1018,51 @@ describe("For you context display", () => {
         expect(api.personRooms).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps a successful reconnect missions read for the trailing batch", async () => {
+        jest.useFakeTimers();
+        const api = mockApi();
+        await render({ trackerView: { open: true, view: "inbox" }, inboxItems: items });
+        watchClient();
+        await select("Sam");
+        const closedMissions = [{ ...missions[0], state: "closed" as const, closed_over_open_items: 1 }];
+        let finishRooms!: (value: typeof metadata.rooms) => void;
+        api.personRooms.mockReturnValueOnce(new Promise((resolve) => (finishRooms = resolve)));
+        api.missions
+            .mockResolvedValueOnce({ missions })
+            .mockResolvedValueOnce({ missions: closedMissions })
+            .mockReturnValue(new Promise(() => {}));
+        await act(async () => {
+            await peopleChanged();
+            jest.advanceTimersByTime(250);
+        });
+        Object.assign(client, {
+            database: {
+                outbox: jest.fn().mockResolvedValue([]),
+                conversations: jest.fn().mockResolvedValue([]),
+                cursor: jest.fn().mockResolvedValue(undefined),
+            },
+            connection: { send: jest.fn() },
+        });
+        await act(async () => (client as unknown as { handleReady(): Promise<void> }).handleReady());
+        expect(api.missions).toHaveBeenCalledTimes(2);
+        await act(async () => finishRooms(metadata.rooms));
+        await act(async () => jest.advanceTimersByTime(250));
+        expect(api.missions).toHaveBeenCalledTimes(2);
+        expect(client.getSnapshot().inboxPeople?.missions).toEqual(closedMissions);
+    });
+
+    it("retries unavailable context when the chooser opens with a saved choice", async () => {
+        const api = mockApi();
+        watchClient();
+        await select("Sam");
+        await render({ inboxPeople: null });
+        if (document.querySelector(".mj_InboxContext_dialog")) await act(async () => icon().click());
+        api.contacts.mockClear();
+        await act(async () => icon().click());
+        expect(api.contacts).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem("matron.inbox-context.https://journal.example.1")).toBe("person:sam");
+    });
+
     it("keeps Done pagination available if no loaded row matches", async () => {
         await select("Ines");
         await act(async () =>
@@ -1083,5 +1141,66 @@ describe("For you metadata loading", () => {
         api.projects.mockRejectedValue(new Error("offline"));
         await client.loadProjects();
         expect(client.getSnapshot().projectsError).toBe("offline");
+    });
+});
+
+describe("For you metadata ambiguity and freshness", () => {
+    it.each(["contacts", "grants", "rooms", "sessionShares"] as const)("rejects duplicate %s ids", (key) => {
+        expect(validContext(snapshot)).toBe(true);
+        const rows = snapshot[key] as { id: string }[];
+        expect(validContext({ ...snapshot, [key]: [...rows, { ...rows[0] }] })).toBe(false);
+    });
+
+    it("keeps distinct ids valid when people share a display name", () => {
+        const twin = { ...ines, id: "ines2", address: "ines2@example.com" };
+        expect(validContext({ ...snapshot, contacts: [sam, ines, twin] })).toBe(true);
+    });
+
+    it.each(["missions", "projects"] as const)(
+        "does not let an older %s success restore reuse after a newer failure",
+        async (list) => {
+            const client = new MatronJournalClient();
+            const api = {
+                contacts: jest.fn().mockResolvedValue(metadata.contacts),
+                grants: jest.fn().mockResolvedValue(metadata.grants),
+                personRooms: jest.fn().mockResolvedValue(metadata.rooms),
+                sessionShares: jest.fn().mockResolvedValue(metadata.sessionShares),
+                missions: jest.fn().mockResolvedValue({ missions }),
+                projects: jest.fn().mockResolvedValue({ projects }),
+            };
+            Object.assign(client, { api });
+            const load = () =>
+                list === "missions"
+                    ? client.loadMissions(AbortSignal.timeout(10000))
+                    : client.loadProjects(AbortSignal.timeout(10000));
+            let finish!: (value: unknown) => void;
+            api[list].mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+            api[list].mockRejectedValueOnce(new Error("offline"));
+            const older = load();
+            await load();
+            finish(list === "missions" ? { missions } : { projects });
+            await older;
+            api[list].mockClear();
+            await client.loadInboxContext(true);
+            expect(api[list]).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("lets a foreground missions retry clear loading after a context read supersedes it", async () => {
+        const client = new MatronJournalClient();
+        let finish!: (value: unknown) => void;
+        const api = {
+            missions: jest
+                .fn()
+                .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+                .mockResolvedValue({ missions }),
+        };
+        Object.assign(client, { api });
+        const foreground = client.loadMissions();
+        expect(client.getSnapshot().trackerLoading).toBe(true);
+        await client.loadMissions(AbortSignal.timeout(10000));
+        finish({ missions });
+        await foreground;
+        expect(client.getSnapshot().trackerLoading).toBe(false);
     });
 });
