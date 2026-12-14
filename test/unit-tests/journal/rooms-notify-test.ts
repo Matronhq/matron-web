@@ -35,6 +35,7 @@ import {
 } from "../../../src/journal/notifications";
 import { SettingsSheet } from "../../../src/journal/SettingsSheet";
 import type { ClientState, Conversation, Session } from "../../../src/journal/types";
+import { expectPopoverTapAndMouseToggle, pointerMouse } from "./popover-test-utils";
 
 jest.mock("../../../res/matron-logo-simple.svg", () => "matron-logo.svg");
 
@@ -424,6 +425,48 @@ describe("chat header rooms and bell", () => {
         expect(header.querySelector(".mj_NotifyBell_trigger")?.getAttribute("aria-label")).toBe("Notifications");
         await act(async () => root.unmount());
     });
+
+    it.each([".mj_RoomsControl_trigger", ".mj_NotifyBell_trigger", ".mj_HeaderOverflowTrigger"])(
+        "guards a touch-opened %s without blocking fast mouse toggles",
+        async (selector) => {
+            const client = signedIn(conversations);
+            const { container, root } = await render(React.createElement(MatronApp, { client }));
+            try {
+                await act(flush);
+                await expectPopoverTapAndMouseToggle(container.querySelector<HTMLButtonElement>(selector)!);
+            } finally {
+                await act(async () => root.unmount());
+            }
+        },
+    );
+
+    it.each(["touch", "pen"])(
+        "lets a mouse click close the notification bell immediately after a %s tap",
+        async (input) => {
+            const client = signedIn(conversations);
+            const { container, root } = await render(React.createElement(MatronApp, { client }));
+            try {
+                await act(flush);
+                const now = jest.spyOn(performance, "now").mockReturnValue(10);
+                const bell = container.querySelector<HTMLButtonElement>(".mj_NotifyBell_trigger")!;
+                await act(async () => {
+                    bell.dispatchEvent(pointerMouse("pointerdown", 100, 200, input));
+                    bell.dispatchEvent(pointerMouse("click", 100, 200));
+                });
+                expect(bell.getAttribute("aria-expanded")).toBe("true");
+
+                now.mockReturnValue(110);
+                await act(async () => {
+                    bell.dispatchEvent(pointerMouse("pointerdown", 100, 200, "mouse"));
+                    bell.dispatchEvent(pointerMouse("mousedown", 100, 200));
+                    bell.dispatchEvent(pointerMouse("click", 100, 200));
+                });
+                expect(bell.getAttribute("aria-expanded")).toBe("false");
+            } finally {
+                await act(async () => root.unmount());
+            }
+        },
+    );
 
     it("lists the rooms with their peers, state, activity and muted state, and opens one", async () => {
         const client = signedIn(conversations);
