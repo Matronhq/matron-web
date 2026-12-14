@@ -2189,6 +2189,18 @@ export class MatronJournalClient {
         return await this.sendAttachment(voiceNoteFile(blob), cid, caption?.trim() || undefined, sessionGen, true);
     }
 
+    /**
+     * A file held only in memory: the outbox keeps no bytes, so until its upload is saved with a
+     * blob reference (or the user dismisses it), a reload would lose it. Covers uploads in progress,
+     * failed uploads and saves, and a Retry still writing to the outbox.
+     */
+    public hasUnsavedAttachments(): boolean {
+        for (const localId of this.pendingFiles.keys()) {
+            if (!this.dismissedAttachments.has(localId)) return true;
+        }
+        return false;
+    }
+
     public async retryAttachment(localId: string): Promise<void> {
         if (this.dismissedAttachments.has(localId) || this.retryingAttachments.has(localId)) return;
         this.retryingAttachments.add(localId);

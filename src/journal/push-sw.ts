@@ -27,7 +27,8 @@ export interface WindowClientLike {
     postMessage(message: unknown): void;
 }
 export interface WorkerEventLike {
-    data?: { json(): unknown } | null;
+    data?: unknown;
+    source?: { postMessage(message: unknown): void } | null;
     notification?: { data?: { convo_id?: string; seq?: number } | null; close(): void };
     waitUntil(promise: Promise<unknown>): void;
 }
@@ -174,7 +175,7 @@ export function routeNotificationClick(input: {
     }
 }
 
-export function installPushHandlers(scope: ServiceWorkerScopeLike): void {
+export function installPushHandlers(scope: ServiceWorkerScopeLike, version?: string): void {
     // Pages of the same origin outside the app (an admin page, say) have no notifier, so only the
     // app's own windows can cover a push.
     const appWindows = async (): Promise<WindowClientLike[]> => {
@@ -190,7 +191,12 @@ export function installPushHandlers(scope: ServiceWorkerScopeLike): void {
         event.waitUntil(
             (async () => {
                 try {
-                    const content = parsePushPayload(event.data?.json());
+                    const data = event.data;
+                    const content = parsePushPayload(
+                        data && typeof data === "object" && "json" in data && typeof data.json === "function"
+                            ? data.json()
+                            : undefined,
+                    );
                     const windows = await appWindows();
                     if (decidePushDisplay(windows) === "show") await show(content);
                 } catch {
@@ -225,6 +231,21 @@ export function installPushHandlers(scope: ServiceWorkerScopeLike): void {
             })(),
         );
     });
-    scope.addEventListener("install", (event) => event.waitUntil(scope.skipWaiting()));
+    // A new shell stays waiting until the user chooses Reload (or all old pages close).
+    scope.addEventListener("message", (event) => {
+        const data = event.data;
+        if (
+            version &&
+            data &&
+            typeof data === "object" &&
+            "type" in data &&
+            data.type === "ACTIVATE_VERSION" &&
+            "version" in data &&
+            data.version === version
+        ) {
+            event.source?.postMessage({ type: "APP_VERSION_READY", version });
+            event.waitUntil(scope.skipWaiting());
+        }
+    });
     scope.addEventListener("activate", (event) => event.waitUntil(scope.clients.claim()));
 }

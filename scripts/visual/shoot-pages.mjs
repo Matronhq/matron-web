@@ -10,10 +10,12 @@ Please see LICENSE files in the repository root for full details.
  * Serves .fixtures-dist (after `pnpm build:fixtures`) on a loopback port and shoots the
  * real MatronApp fixture at 1280×860, 2×. Outputs /tmp/vf-tokens/<tag>-<theme>.png.
  *
- * Run:  node scripts/visual/shoot-pages.mjs <tag> [--screen=login] [--fixed] [--tracker=inbox|item|memories|memory]
- *       [--click=<css selector> (repeatable, in order)] [--scroll=<css selector>] [--param=key=value] [--width=1280] [--height=860]
+ * Run:  node scripts/visual/shoot-pages.mjs <tag> [--screen=login|home] [--fixed] [--tracker=inbox|item|memories|memory]
+ *       [--click=<css selector> (repeatable, in order)] [--scroll=<css selector>] [--param=key=value] [--width=1280] [--height=860] [--update]
+ *   --update simulates a newer deployed main bundle on signed-in screens only.
  *   --scroll scrolls the first match into view (after any click) before the shot.
  *   --param adds one more fixture query parameter (repeatable), e.g. --param=missions=1.
+ *   --screen=home shows the signed-in conversation list with no selected chat.
  *   --screen=login shoots the signed-out sign-in screen; --fixed adds a config-fixed server
  *   (hidden server field). Files are <tag>-<theme>.png for the chat, <tag>-<screen>[-fixed]-<theme>.png otherwise.
  */
@@ -35,6 +37,11 @@ const clicks = args.filter((a) => a.startsWith("--click=")).map((a) => a.slice("
 const click = clicks[0];
 const params = args.filter((a) => a.startsWith("--param=")).map((a) => a.slice("--param=".length));
 const scroll = flag("scroll");
+const update = args.includes("--update");
+if (screen === "login" && update) {
+    console.error("--update requires a signed-in screen.");
+    process.exit(1);
+}
 const width = Number(flag("width") || 1280);
 const height = Number(flag("height") || 860);
 const suffix =
@@ -42,7 +49,8 @@ const suffix =
     (tracker ? `-tracker-${tracker}` : "") +
     params.map((p) => `-${p.replace(/[^a-z0-9]+/gi, "-")}`).join("") +
     (click ? "-clicked" : "") +
-    (scroll ? "-scrolled" : "");
+    (scroll ? "-scrolled" : "") +
+    (update ? "-update" : "");
 fs.mkdirSync(OUT, { recursive: true });
 
 const MIME = {
@@ -114,11 +122,27 @@ for (const theme of ["light", "dark"]) {
         const [key, ...rest] = p.split("=");
         query.set(key, rest.join("="));
     }
+    if (update) {
+        await page.route("**/index.html?build-check=*", (route) =>
+            route.fulfill({
+                contentType: "text/html",
+                body: '<script src="/assets/main.0123abcd.js"></script>',
+            }),
+        );
+    }
     await page.goto(`http://127.0.0.1:${port}/?${query}`, { waitUntil: "load" });
     await page.evaluate((t) => {
         document.documentElement.dataset.theme = t;
     }, theme);
     await page.waitForTimeout(800);
+    if (screen === "home") await page.evaluate(() => window.__matron.selectConversation());
+    if (update) {
+        await page.evaluate(() => {
+            window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
+        await page.getByText("New version available").waitFor();
+    }
     for (const selector of clicks) {
         await page.click(selector);
         await page.waitForTimeout(300);

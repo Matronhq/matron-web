@@ -31,8 +31,8 @@ export interface VoiceRecordingContext {
 }
 
 /**
- * Sends a finished recording. A surface's own sender reports its failures itself (void); the
- * fallback for a note finished while its surface is gone resolves to a message when it didn't go.
+ * Sends a finished recording. A sender that handles its own failures returns void or resolves
+ * to null. A failure message asks the session to keep the recording for Retry.
  */
 export type VoiceNoteDeliver = (blob: Blob, context: VoiceRecordingContext) => Promise<string | null> | void;
 
@@ -112,6 +112,7 @@ export class VoiceNoteSession {
     private waveformActive = false;
     private sending: VoiceNoteTarget | null = null;
     private sendsInFlight = 0;
+    private indicatorSendsInFlight = 0;
     private failures: VoiceNoteFailure[] = [];
     private readonly failedNotes = new Map<number, { blob: Blob; start: VoiceNoteStart; sessionGen: number }>();
     private nextFailureId = 1;
@@ -158,6 +159,10 @@ export class VoiceNoteSession {
     };
 
     public readonly getSnapshot = (): VoiceNoteSnapshot => this.snapshot;
+
+    public get shouldConfirmReload(): boolean {
+        return this.voiceState === "recording" || this.sendsInFlight > 0 || this.failedNotes.size > 0;
+    }
 
     /** The live analyser for a waveform, while one could be built. */
     public get analyser(): AnalyserNode | null {
@@ -289,8 +294,8 @@ export class VoiceNoteSession {
     public retry(id: number): void {
         const note = this.failedNotes.get(id);
         if (!note) return;
-        this.forget(id);
         this.deliver(note.blob, note.start, note.sessionGen, true);
+        this.forget(id);
     }
 
     /** Gives up on a failed note. */
@@ -307,6 +312,7 @@ export class VoiceNoteSession {
         this.failedNotes.clear();
         this.sending = null;
         this.sendsInFlight = 0;
+        this.indicatorSendsInFlight = 0;
         this.emit();
     }
 
@@ -440,9 +446,8 @@ export class VoiceNoteSession {
                 this.fail("The microphone stopped.");
                 return;
             }
-            this.setIdle();
             this.addFailure(blob, start, capturedSessionGen, "The microphone stopped before it was sent.");
-            this.emit();
+            this.setIdle();
             return;
         }
 
@@ -484,20 +489,30 @@ export class VoiceNoteSession {
     private deliver(blob: Blob, start: VoiceNoteStart, sessionGen: number, away: boolean): void {
         const context = { contextKey: start.contextKey, sessionGen };
         let deliver = start.deliver;
+        let showSending = false;
         if (start.persistent) {
-            const surface = [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
-            deliver = (away ? undefined : surface?.deliver) ?? start.deliverAway ?? start.deliver;
+            const surface = away
+                ? undefined
+                : [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
+            showSending = !surface;
+            deliver = surface?.deliver ?? start.deliverAway ?? start.deliver;
         }
-        const outcome = deliver(blob, context);
-        if (!outcome) return;
         const resetGen = this.resetGen;
         this.sendsInFlight += 1;
-        this.sending = start;
-        this.emit();
+        const outcome = deliver(blob, context);
+        if (!outcome) {
+            if (resetGen === this.resetGen) this.sendsInFlight -= 1;
+            return;
+        }
+        if (showSending && resetGen === this.resetGen) {
+            this.indicatorSendsInFlight += 1;
+            this.sending = start;
+            this.emit();
+        }
         const settle = (message: string | null): void => {
             if (resetGen !== this.resetGen) return;
             this.sendsInFlight -= 1;
-            if (this.sendsInFlight === 0) this.sending = null;
+            if (showSending && --this.indicatorSendsInFlight === 0) this.sending = null;
             if (message) this.addFailure(blob, start, sessionGen, message);
             this.emit();
         };

@@ -6,7 +6,7 @@ Please see LICENSE files in the repository root for full details.
 */
 
 /*
- * The sheets and panes that load in their own chunk (see lazy.tsx), each with the frame it shows
+ * The sheets and panes that load lazily (see lazy.tsx), each with the frame it shows
  * if it is opened before its chunk has arrived. Import them from here, never from their modules,
  * or the code lands back in the initial bundle.
  */
@@ -92,8 +92,10 @@ export function SheetFrame({
     );
 }
 
+// Settings and contact invites are already preloaded together at idle. Sharing their chunk
+// saves repeated bundle overhead without moving any of this UI into the initial download.
 export const SettingsSheet = deferred<SettingsSheetProps>(
-    () => import("./SettingsSheet").then((module) => module.SettingsSheet),
+    () => import(/* webpackChunkName: "settings" */ "./SettingsSheet").then((module) => module.SettingsSheet),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_SettingsScrim"
@@ -266,7 +268,7 @@ export const ResetPasswordPage = deferred<ResetPasswordPageProps>(
 );
 
 export const AcceptInviteSheet = deferred<AcceptInviteSheetProps>(
-    () => import("./PeopleSettings").then((module) => module.AcceptInviteSheet),
+    () => import(/* webpackChunkName: "settings" */ "./PeopleSettings").then((module) => module.AcceptInviteSheet),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_UploadConfirm_scrim mj_DeviceSheet_scrim"
@@ -283,7 +285,7 @@ export const AcceptInviteSheet = deferred<AcceptInviteSheetProps>(
  * does) the frame shows the link as text, and closing it only drops a link already on screen.
  */
 export const MintedInviteSheet = deferred<MintedInviteSheetProps>(
-    () => import("./PeopleSettings").then((module) => module.MintedInviteSheet),
+    () => import(/* webpackChunkName: "settings" */ "./PeopleSettings").then((module) => module.MintedInviteSheet),
     (props) => <MintedInviteFrame {...props} />,
 );
 
@@ -315,6 +317,6 @@ function MintedInviteFrame({ link, onClose }: MintedInviteSheetProps): React.Rea
 
 /** An invite ask's buttons on its card: nothing until its chunk arrives. */
 export const InviteAskSection = deferred<InviteAskSectionProps>(
-    () => import("./invite-ask").then((module) => module.InviteAskSection),
+    () => import(/* webpackChunkName: "settings" */ "./invite-ask").then((module) => module.InviteAskSection),
     () => null,
 );
