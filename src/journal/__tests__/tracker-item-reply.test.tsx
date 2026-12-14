@@ -705,6 +705,32 @@ describe("ItemDetail reply box", () => {
             expect(canReload()).toBe(true);
         });
 
+        it.each([true, false])("shows a tracker voice send until the comment settles (ok: %s)", async (ok) => {
+            const client = fakeClient();
+            const { container: bar } = await mount(<VoiceNoteBar client={client} onOpen={jest.fn()} />);
+            const container = await renderItem(client);
+            const upload = deferred<TrackerAttachment | null>();
+            const post = deferred<TrackerCommentOutcome>();
+            client.uploadTrackerAttachment.mockImplementationOnce(() => upload.promise);
+            client.postTrackerComment.mockImplementationOnce(() => post.promise);
+
+            await recordVoiceNote(container);
+            expect(client.postTrackerComment).not.toHaveBeenCalled();
+            expect(bar.textContent).toContain("Sending voice note…");
+
+            const file = client.uploadTrackerAttachment.mock.calls[0][0] as File;
+            await act(async () => upload.resolve(uploaded(file)));
+            expect(client.postTrackerComment).toHaveBeenCalledTimes(1);
+            expect(bar.textContent).toContain("Sending voice note…");
+
+            await act(async () => post.resolve({ ok }));
+            expect(bar.textContent).toBe("");
+            if (!ok) {
+                expect(chips(container)).toEqual(["voice-note.webm"]);
+                expect(container.querySelector(".mj_VoiceError")).not.toBeNull();
+            }
+        });
+
         it("sends one comment: the typed text as body, the voice note first, then the staged files", async () => {
             const client = fakeClient();
             const container = await renderItem(client);
