@@ -73,7 +73,7 @@ export interface VoiceNoteSnapshot {
     stopInFlight: boolean;
     /** A persistent note is recording and no surface showing its own bar is on screen. */
     showsIndicator: boolean;
-    /** A note finished away from its surface is being sent. */
+    /** A tracker note or a note finished away from its surface is being sent. */
     sending: VoiceNoteTarget | null;
     failures: readonly VoiceNoteFailure[];
 }
@@ -110,9 +110,8 @@ export class VoiceNoteSession {
     private errorMessage: string | null = null;
     private elapsedMs = 0;
     private waveformActive = false;
-    private sending: VoiceNoteTarget | null = null;
+    private readonly indicatorSends = new Set<VoiceNoteTarget>();
     private sendsInFlight = 0;
-    private indicatorSendsInFlight = 0;
     private failures: VoiceNoteFailure[] = [];
     private readonly failedNotes = new Map<number, { blob: Blob; start: VoiceNoteStart; sessionGen: number }>();
     private nextFailureId = 1;
@@ -310,9 +309,8 @@ export class VoiceNoteSession {
         this.resetGen += 1;
         this.failures = [];
         this.failedNotes.clear();
-        this.sending = null;
+        this.indicatorSends.clear();
         this.sendsInFlight = 0;
-        this.indicatorSendsInFlight = 0;
         this.emit();
     }
 
@@ -352,7 +350,7 @@ export class VoiceNoteSession {
             waveformActive: this.waveformActive,
             stopInFlight: this.stopInFlight,
             showsIndicator,
-            sending: this.sending,
+            sending: [...this.indicatorSends].at(-1) ?? null,
             failures: this.failures,
         };
         for (const listener of this.listeners) listener();
@@ -489,7 +487,8 @@ export class VoiceNoteSession {
     private deliver(blob: Blob, start: VoiceNoteStart, sessionGen: number, away: boolean): void {
         const context = { contextKey: start.contextKey, sessionGen };
         let deliver = start.deliver;
-        let showSending = false;
+        // Tracker notes have no chat outbox tile to show their send in progress.
+        let showSending = !start.persistent;
         if (start.persistent) {
             const surface = away
                 ? undefined
@@ -505,14 +504,13 @@ export class VoiceNoteSession {
             return;
         }
         if (showSending && resetGen === this.resetGen) {
-            this.indicatorSendsInFlight += 1;
-            this.sending = start;
+            this.indicatorSends.add(start);
             this.emit();
         }
         const settle = (message: string | null): void => {
             if (resetGen !== this.resetGen) return;
             this.sendsInFlight -= 1;
-            if (showSending && --this.indicatorSendsInFlight === 0) this.sending = null;
+            this.indicatorSends.delete(start);
             if (message) this.addFailure(blob, start, sessionGen, message);
             this.emit();
         };
