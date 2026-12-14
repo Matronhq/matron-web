@@ -145,8 +145,26 @@ export default (_environment, arguments_) => {
             extensions: [".js", ".json", ".ts", ".tsx"],
         },
         optimization: {
+            // The chunks are content-hashed; use the shortest export names in production.
+            mangleExports: development ? false : "size",
             splitChunks: {
                 cacheGroups: {
+                    // Only the small early entrypoints and their UI helpers share a chunk.
+                    // The full Settings screens remain in their own signed-in lazy graph.
+                    earlyDialogs: {
+                        test: /[\\/]journal[\\/](?:TwoFactorSignIn|two-factor-controls|device-sheet|ContactInviteSheets|contacts|invite-ask)\.(?:ts|tsx)$/,
+                        name: "early-dialogs",
+                        chunks: "async",
+                        enforce: true,
+                    },
+                    // The lazy highlighter is always loaded with its exclusive vendor.
+                    // Keep them together, saving a request without widening the entry path.
+                    highlighting: {
+                        test: /[\\/](?:journal[\\/]highlighter\.ts$|node_modules[\\/](?:highlight\.js|lowlight)[\\/])/,
+                        chunks: "async",
+                        name: "highlighting",
+                        enforce: true,
+                    },
                     // The inbox and chat tasks pane both render ItemRow. It is below webpack's
                     // default size threshold, so without this they each ship a copy.
                     itemRow: {
@@ -166,7 +184,7 @@ export default (_environment, arguments_) => {
                     exclude: /pdf\.worker\.min\..*\.mjs$/,
                     // The output is an ES module bundle for modern browsers (see browserslist), so
                     // Terser may use ES2020 syntax and module scope when it shortens code.
-                    terserOptions: { ecma: 2020, module: true, compress: { passes: 2 } },
+                    terserOptions: { ecma: 2020, module: true, compress: { passes: 2, inline: 1 } },
                 }),
                 // Webpack minifies only JS by default. Without this the stylesheet ships with its
                 // comments and indentation, nearly doubling its compressed size.

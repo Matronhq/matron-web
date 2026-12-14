@@ -3101,3 +3101,198 @@ button.mj_TrackerCard {
         border-left: 0;
     }
 }
+
+/* For you's display-only context. The desktop dialog is aligned to the search-row button;
+   the same controls become a bottom sheet on narrow screens. */
+.mj_TrackerInboxTitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 16px 0;
+    font: 600 17px/22px var(--mj-font-family-ui);
+    color: var(--mj-color-text-primary);
+}
+.mj_TrackerInboxTitle > span {
+    padding: 2px 8px;
+    border-radius: var(--mj-radius-pill);
+    background: var(--mj-color-bg-subtle-primary);
+    color: var(--mj-needsyou-text);
+    font: var(--mj-font-body-sm-regular);
+    font-weight: 600;
+}
+.mj_TrackerInboxSearch {
+    gap: 6px;
+}
+.mj_InboxContext_button {
+    position: relative;
+    flex: 0 0 36px;
+    height: 36px;
+}
+.mj_InboxContext_button_active {
+    color: var(--mj-color-text-action-accent);
+}
+.mj_InboxContext_button_active::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.mj_TrackerTabCount {
+    color: var(--mj-color-text-secondary);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+}
+.mj_TrackerToggleTab_active .mj_TrackerTabCount {
+    color: var(--mj-color-text-action-accent);
+}
+.mj_TrackerContextReason {
+    display: block;
+    margin-top: 2px;
+    font: 400 12px/16px var(--mj-font-family-ui);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.mj_InboxContext_scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+}
+.mj_InboxContext_dialog {
+    position: absolute;
+    top: var(--filter-top);
+    right: var(--filter-right);
+    width: min(300px, calc(100vw - 16px));
+    max-height: calc(100dvh - var(--filter-top) - 8px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    background: var(--mj-color-bg-canvas-default);
+    border: 1px solid var(--mj-color-border-subtle);
+    border-radius: 12px;
+    box-shadow: var(--mj-shadow-lg, 0 8px 28px #0003);
+    padding: 8px;
+    color: var(--mj-color-text-primary);
+}
+.mj_InboxContext_heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 8px 6px;
+    font: 600 17px/22px var(--mj-font-family-ui);
+}
+.mj_InboxContext_choice {
+    width: 100%;
+    min-height: 38px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: transparent;
+    color: inherit;
+    font: var(--mj-font-body-sm-regular);
+    text-align: left;
+    cursor: pointer;
+}
+.mj_InboxContext_choice[aria-pressed="true"],
+.mj_InboxContext_choice:hover {
+    background: var(--mj-color-bg-subtle-primary);
+}
+.mj_InboxContext_choice[aria-pressed="true"] {
+    color: var(--mj-color-text-action-accent);
+}
+.mj_InboxContext_choice:focus-visible,
+.mj_InboxContext_button:focus-visible {
+    outline: 2px solid var(--mj-color-icon-accent-primary);
+    outline-offset: -2px;
+}
+.mj_InboxContext_avatar {
+    display: grid;
+    place-items: center;
+    flex: 0 0 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--mj-color-bg-subtle-secondary);
+    color: var(--mj-color-text-secondary);
+    font-weight: 600;
+}
+.mj_InboxContext_avatar_space {
+    border-radius: 4px;
+}
+.mj_InboxContext_avatar svg {
+    width: 18px;
+    height: 18px;
+}
+.mj_InboxContext_name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.mj_InboxContext_count {
+    color: var(--mj-color-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+.mj_InboxContext_check {
+    width: 14px;
+    text-align: center;
+}
+.mj_InboxContext_choice[aria-pressed="true"] .mj_InboxContext_check::after {
+    content: "✓";
+}
+.mj_InboxContext_group {
+    margin-top: 4px;
+    border-top: 1px solid var(--mj-color-border-subtle);
+    padding-top: 4px;
+}
+.mj_InboxContext_groupTitle,
+.mj_InboxContext_unavailable {
+    padding: 4px 8px;
+    color: var(--mj-color-text-secondary);
+    font: var(--mj-font-body-sm-regular);
+}
+
+@media (max-width: 760px) {
+    .mj_TrackerInboxToggle:not(.mj_ChatTasks_scope) {
+        max-width: calc(100% - 16px);
+        overflow-x: auto;
+    }
+    .mj_TrackerInboxToggle:not(.mj_ChatTasks_scope) .mj_TrackerToggleTab {
+        padding: 6px 8px;
+        white-space: nowrap;
+        font-size: 12px;
+    }
+    .mj_InboxContext_button {
+        flex-basis: 44px;
+        height: 44px;
+    }
+    .mj_InboxContext_scrim {
+        background: #0004;
+    }
+    .mj_InboxContext_dialog {
+        top: auto;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        max-height: 85dvh;
+        border-radius: 16px 16px 0 0;
+        padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+    }
+    .mj_InboxContext_dialog::before {
+        content: "";
+        display: block;
+        width: 36px;
+        height: 4px;
+        margin: 0 auto 10px;
+        border-radius: 4px;
+        background: var(--mj-color-border-interactive-secondary);
+    }
+    .mj_InboxContext_choice {
+        min-height: 46px;
+        font-size: 15px;
+    }
+}
