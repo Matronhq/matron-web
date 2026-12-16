@@ -271,6 +271,18 @@ describe("Spawn requests aimed at a protected box", () => {
         expect(button(container, ".mj_TrackerItemActions button", "Decline")!.disabled).toBe(false);
     });
 
+    it("shows the Journal's explanation on a spawn returned to manual approval", async () => {
+        const reason = "The target box defaults to Codex and cannot run the approved model or effort.";
+        const { container } = await mount(
+            <AgentSpawnCard
+                event={{ ...spawnEvent, payload: { ...spawnEvent.payload, manual_approval_reason: reason } }}
+                outcome={null}
+            />,
+        );
+        expect(container.textContent).toContain(reason);
+        expect(button(container, ".mj_PromptOptions button", "Approve")!.disabled).toBe(false);
+    });
+
     it("does not call a step-up ask declined on its item already answered or expired", async () => {
         const client = fakeClient();
         (client.spawnConsentRows as jest.Mock).mockResolvedValue({ request: spawnEvent, outcome: null });

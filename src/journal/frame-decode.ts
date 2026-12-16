@@ -105,10 +105,13 @@ function isValidToolStream(value: unknown): boolean {
     return isObject(value) && isString(value.event) && TOOL_STREAM_EVENTS.has(value.event);
 }
 
-// Control frames dispatch on `op`, so a missing op is unusable. Everything else is optional and
-// read defensively by the consumers.
+// Control frames dispatch on `op`. Validate fields required for dispatch and leave advisory
+// fields to their consumers.
 function decodeControl(raw: Record<string, unknown>): FrameDecodeResult {
     if (!isString(raw.op)) return { ok: false, reason: "control:op" };
+    if (raw.op === "project_launch_approval_changed" && (!isString(raw.project_id) || !raw.project_id.trim())) {
+        return { ok: false, reason: "control:project_id" };
+    }
     return { ok: true, frame: raw as unknown as JournalControlFrame };
 }
 

@@ -36,6 +36,7 @@ interface FakeClient {
     loadMemories: jest.Mock;
     loadProjects: jest.Mock;
     loadProject: jest.Mock;
+    scheduleProjectLoad: jest.Mock;
     openTrackerProject: jest.Mock;
     getSnapshot: jest.Mock;
 }
@@ -56,6 +57,7 @@ function fakeClient(): FakeClient {
         loadMemories: jest.fn().mockResolvedValue(undefined),
         loadProjects: jest.fn().mockResolvedValue(undefined),
         loadProject: jest.fn().mockResolvedValue(undefined),
+        scheduleProjectLoad: jest.fn().mockResolvedValue(undefined),
         openTrackerProject: jest.fn(),
         getSnapshot: jest.fn().mockReturnValue({ selectedConversationId: "c1", conversations: [] }),
     };
@@ -348,7 +350,7 @@ describe("TrackerPane inbox", () => {
                 />,
             ),
         );
-        expect(client.loadProject).toHaveBeenCalledWith(2645);
+        expect(client.scheduleProjectLoad).toHaveBeenCalledWith(2645);
         expect(container.querySelector(".mj_ProjectPage_title")?.textContent).toBe("Web/Mac design unification");
         await act(async () => container.querySelector<HTMLButtonElement>(".mj_ProjectMission")!.click());
         expect(client.openTrackerView).toHaveBeenCalledWith({ view: "missions", missionId: 1706 });

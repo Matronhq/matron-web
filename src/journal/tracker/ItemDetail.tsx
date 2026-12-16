@@ -337,6 +337,8 @@ function SpawnConsentCard({
         return (
             <div className="mj_TrackerConsent">
                 <AgentSpawnCard
+                    key={`${request.convo_id}:${request.seq}`}
+                    manualFallbackSeq={rows.manualFallbackSeq}
                     event={request}
                     outcome={outcome}
                     coordinatorDecision={coordinatorDecision}

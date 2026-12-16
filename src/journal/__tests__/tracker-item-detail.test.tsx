@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { JournalApiError } from "../api";
 import type { MatronJournalClient } from "../client";
-import { resetSessionStops } from "../coordinator-consent";
+import { resetSessionStops, spawnConsentRowsIn } from "../coordinator-consent";
 import type {
     JournalEvent,
     SpawnConsentRows,
@@ -1475,6 +1475,44 @@ describe("ItemDetail spawn consent", () => {
         expect(button(container, "Deny")).toBeDefined();
     });
 
+    it("reloads the updated runtime and reason for the same manual approval in Tracker", async () => {
+        const client = fakeClient();
+        const request = spawnCard({ agent: "claude" });
+        const marker = (seq: number, requestId: string, runtime: unknown): JournalEvent => ({
+            ...request,
+            seq,
+            type: "item",
+            payload: {
+                consent: "spawn",
+                spawn_manual_fallback: {
+                    request_id: requestId,
+                    reason: "The box cannot run the approved model.",
+                    runtime,
+                },
+            },
+        });
+        client.spawnConsentRows.mockImplementation(async (_convoId, requestId: string) =>
+            spawnConsentRowsIn(
+                [
+                    request,
+                    marker(41, "sp_1", { agent: "codex", agent_source: "box_default" }),
+                    marker(42, "sp_2", { model: "unrelated" }),
+                    marker(43, "sp_1", null),
+                ],
+                requestId,
+            ),
+        );
+        const { container } = await render(client, consentItem());
+        const card = container.querySelector(".mj_TrackerConsent .mj_PromptCard_spawn")!;
+        expect(card.querySelector(".mj_SpawnDetail_runs .mj_SpawnDetail_value")?.textContent).toBe(
+            "Codex (box default)",
+        );
+        expect(card.textContent).toContain("The box cannot run the approved model.");
+        expect(card.textContent).not.toContain("opus");
+        await act(async () => button(container, "Approve")!.click());
+        expect(client.answerSpawnConsent).toHaveBeenCalledWith(31, "sp_1", "approve", expect.any(AbortSignal));
+    });
+
     it("sits between the links and the body while the card has not arrived", async () => {
         const client = fakeClient();
         client.spawnConsentRows.mockResolvedValue(rows({ request: null }));
@@ -1527,6 +1565,40 @@ describe("ItemDetail spawn consent", () => {
 
         expect(container.querySelector(".mj_TrackerConsent .mj_PromptResolved_pending")?.textContent).toBe("Sending…");
         expect(button(container, "Approve")!.disabled).toBe(true);
+    });
+
+    it("keeps the in-flight answer and its acknowledgement across a Tracker fallback", async () => {
+        const client = fakeClient();
+        client.spawnConsentRows.mockResolvedValue(rows());
+        let accept!: () => void;
+        client.answerSpawnConsent.mockReturnValue(new Promise<void>((resolve) => (accept = resolve)));
+        const { container, root } = await render(client, consentItem());
+        await act(async () => button(container, "Approve")!.click());
+        client.getSnapshot.mockReturnValue({ conversations: [{ id: "c1", last_seq: 41 }] });
+        client.spawnConsentRows.mockResolvedValue(
+            rows({ request: spawnCard({ manual_approval_reason: "Review defaults" }), manualFallbackSeq: 41 }),
+        );
+        const update = (item: TrackerItem) =>
+            act(async () => {
+                root.render(
+                    <ItemDetail
+                        item={item}
+                        comments={[]}
+                        client={client as unknown as MatronJournalClient}
+                        onBack={jest.fn()}
+                    />,
+                );
+            });
+        await update(consentItem());
+        expect(container.textContent).toContain("Review defaults");
+        expect(client.answerSpawnConsent.mock.calls[0][3].aborted).toBe(false);
+        expect(button(container, "Approve")!.disabled).toBe(true);
+        await act(async () => button(container, "Approve")!.click());
+        expect(client.answerSpawnConsent).toHaveBeenCalledTimes(1);
+        await act(async () => accept());
+        await update(consentItem({ state: "closed", awaiting: null, resolution: "decided" }));
+        expect(container.textContent).toContain("Approved — starting the session");
+        await act(async () => root.unmount());
     });
 
     it("says what the user did once the journal closes the item after an accepted approval", async () => {

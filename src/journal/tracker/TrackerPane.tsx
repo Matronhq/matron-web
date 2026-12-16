@@ -73,7 +73,7 @@ export function TrackerPane({
     }, [client, view, onProjectsDashboard]);
 
     useEffect(() => {
-        if (selectedProjectId != null) void client.loadProject(selectedProjectId);
+        if (selectedProjectId != null) void client.scheduleProjectLoad(selectedProjectId);
     }, [client, selectedProjectId]);
 
     // Memories load only when their tab is shown: against a journal that predates /memories the
@@ -303,6 +303,11 @@ export function TrackerPane({
                             projects={state.projects}
                             onMerge={(projectId, intoId) => client.mergeTrackerProject(projectId, intoId)}
                             onMoveMission={moveMission}
+                            onWriteLaunchApproval={
+                                state.projectLoadError?.id === String(selectedProjectId)
+                                    ? undefined
+                                    : (projectId, change) => client.writeTrackerProjectLaunchApproval(projectId, change)
+                            }
                         />
                     </>
                 );

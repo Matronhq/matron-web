@@ -119,6 +119,7 @@ import {
     type NewSessionOffer,
     type PendingMessage,
     type Project,
+    type ProjectLaunchApprovalWrite,
     type RecentFolder,
     rendersAsTopLevelRow,
     type RpcReply,
@@ -742,6 +743,14 @@ export class MatronJournalClient {
     // reconnect replay; `left` then `current_changed`) costs one GET.
     private conversationMissionsRefetchTimer?: number;
     private trackerProjectGen = 0;
+    private trackerProjectInvalidations?: Set<string>;
+    private scheduledProject?: {
+        num: number;
+        api: JournalApi;
+        gen: number;
+        loading: Promise<void>;
+        finish: (replacement?: Promise<void>) => void;
+    };
     // Pending marker-driven inbox refetch. A burst of `item` markers (a reconnect replay, a batch of
     // agent writes) coalesces into ONE inbox walk instead of one per marker.
     private trackerInboxRefetchTimer?: number;
@@ -4550,14 +4559,51 @@ export class MatronJournalClient {
         }
     }
 
+    // A pane opening and socket readiness, or a write and its live notification,
+    // can arrive together. Share only reads that have not yet started. A change
+    // after the GET starts needs fresh data even if the version did not change.
+    public scheduleProjectLoad(num: number): Promise<void> {
+        const api = this.api;
+        if (!api) return Promise.resolve();
+        const queued = this.scheduledProject;
+        if (queued?.num === num && queued.api === api && queued.gen === this.trackerProjectGen) return queued.loading;
+        // Supersede the old selection now, before it can retry an invalidated deep link.
+        const gen = ++this.trackerProjectGen;
+        let finish!: (replacement?: Promise<void>) => void;
+        const loading = new Promise<void>((resolve) => (finish = resolve));
+        queued?.finish(queued.api === api && queued.num === num ? loading : undefined);
+        this.scheduledProject = { num, api, gen, loading, finish };
+        window.setTimeout(() => {
+            if (this.scheduledProject?.loading !== loading) return;
+            if (
+                this.api === api &&
+                this.trackerProjectGen === gen &&
+                this.state.trackerView?.selectedProjectId === num
+            ) {
+                void this.loadProject(num);
+            } else {
+                this.scheduledProject = undefined;
+                finish();
+            }
+        }, 50);
+        return loading;
+    }
+
     public async loadProject(id: number | string): Promise<void> {
         const api = this.api;
         if (!api) return;
         const gen = ++this.trackerProjectGen;
         const key = String(id).replace(/^#/, "");
+        const invalidations = new Set<string>();
+        this.trackerProjectInvalidations = invalidations;
         try {
             const detail = await api.project(id);
             if (this.api !== api || this.trackerProjectGen !== gen) return;
+            // A change can arrive while a deep link is still resolving its project number to an ID.
+            if (invalidations.has(detail.project.id) || invalidations.has(detail.merged_from?.id ?? "")) {
+                await this.loadProject(id);
+                return;
+            }
             // A merged project answers with the project it went into: follow it, so the page's
             // number guard matches instead of spinning on "Loading…".
             const view = this.state.trackerView;
@@ -4571,7 +4617,75 @@ export class MatronJournalClient {
         } catch (error) {
             if (this.api !== api || this.trackerProjectGen !== gen) return;
             this.patch({ projectLoadError: { id: key, message: errorMessage(error) } });
+        } finally {
+            if (this.trackerProjectInvalidations === invalidations) this.trackerProjectInvalidations = undefined;
+            // A direct reload can also supersede a scheduled read. Its completion
+            // releases the write even if the previous request never returns.
+            if (this.trackerProjectGen === gen) {
+                this.scheduledProject?.finish();
+                this.scheduledProject = undefined;
+            }
         }
+    }
+
+    private refetchProjectLaunchApprovalIfShown(projectId?: string): void {
+        const view = this.state.trackerView;
+        const selected = view?.selectedProjectId;
+        if (
+            !view?.open ||
+            view.view !== "missions" ||
+            selected == null ||
+            view.selectedItemId != null ||
+            view.selectedMissionId != null ||
+            view.briefingOpen
+        )
+            return;
+        if (projectId !== undefined) {
+            const loaded = this.state.trackerProject?.project;
+            if (loaded?.num !== selected) {
+                this.trackerProjectInvalidations?.add(projectId);
+                return;
+            }
+            if (loaded.id !== projectId) return;
+        }
+        void this.scheduleProjectLoad(selected);
+    }
+
+    public async writeTrackerProjectLaunchApproval(
+        projectId: string,
+        change: ProjectLaunchApprovalWrite,
+    ): Promise<string | null> {
+        const api = this.api;
+        if (!api) return "Not signed in.";
+        let message = null;
+        try {
+            const result = await api.writeProjectLaunchApproval(projectId, change);
+            // The live frame can win the race with this response. Reuse its
+            // read only if it actually includes the committed version.
+            const detail = this.state.trackerProject;
+            if (detail?.project.id === projectId && (detail.launch_approval?.version ?? -1) >= result.version)
+                return null;
+        } catch (error) {
+            if (!(error instanceof JournalApiError) || error.status !== 409) return errorMessage(error);
+            switch (error.code) {
+                case "launch_approval_changed":
+                    message = "Launch approvals changed. Review the current scope and try again.";
+                    break;
+                case "project_closed":
+                    return "This project is closed.";
+                case "project_not_managed":
+                    return "This project does not support launch approvals.";
+                case "idempotency_conflict":
+                    return "This approval request was already used for a different selection.";
+                default:
+                    return error.code ? `Launch approval failed (${error.code}).` : errorMessage(error);
+            }
+        }
+        const shown = this.state.trackerProject?.project;
+        if (this.api === api && shown?.id === projectId && this.state.trackerView?.selectedProjectId === shown.num) {
+            await this.scheduleProjectLoad(shown.num);
+        }
+        return message;
     }
 
     /** The project page's "Show more" once every loaded row of its Latest feed shows: the next page
@@ -6350,6 +6464,8 @@ export class MatronJournalClient {
 
         // A briefing frame missed while offline is never replayed: refetch the card on (re)connect.
         this.refetchBriefingIfShown();
+        // Project launch approval changes also arrive only on live sockets.
+        this.refetchProjectLaunchApprovalIfShown();
         // Nor is a defaults frame: refetch while the Settings sheet shows them.
         if (this.defaultsViewers > 0) void this.loadDefaults();
         if (this.boxDefaultsViewers > 0) void this.loadBoxDefaults();
@@ -6458,6 +6574,10 @@ export class MatronJournalClient {
         }
         if (frame.kind === "control" && frame.op === "settings") {
             this.applySettingsFrame(frame.settings);
+            return;
+        }
+        if (frame.kind === "control" && frame.op === "project_launch_approval_changed" && frame.project_id) {
+            this.refetchProjectLaunchApprovalIfShown(frame.project_id);
             return;
         }
         if (frame.kind === "control" && frame.op === "error") {
