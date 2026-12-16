@@ -73,7 +73,7 @@ export function TrackerPane({
     }, [client, view, onProjectsDashboard]);
 
     useEffect(() => {
-        if (selectedProjectId != null) void client.loadProject(selectedProjectId);
+        if (selectedProjectId != null) void client.scheduleProjectLoad(selectedProjectId);
     }, [client, selectedProjectId]);
 
     // Memories load only when their tab is shown: against a journal that predates /memories the

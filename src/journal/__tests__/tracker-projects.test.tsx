@@ -238,6 +238,7 @@ describe("ProjectPage launch approvals", () => {
         return (
             <ProjectPage
                 detail={trackerProjectDetail({ launch_approval: approval })}
+                now={66_000}
                 onBack={jest.fn()}
                 onOpenMission={jest.fn()}
                 onOpenItem={jest.fn()}
@@ -323,7 +324,7 @@ describe("ProjectPage launch approvals", () => {
     });
 
     it("revokes the exact saved grant and keeps attribution after the grant is gone", async () => {
-        const write = jest.fn().mockResolvedValue(null);
+        const write = jest.fn().mockResolvedValueOnce("Offline").mockResolvedValue(null);
         const launches: ProjectLaunchApproval["launches"] = [
             {
                 spawn_id: "spawn-a",
@@ -341,13 +342,50 @@ describe("ProjectPage launch approvals", () => {
         document.body.append(container);
         const root = createRoot(container);
         await act(async () => root.render(page({ ...initial, grant, launches }, write)));
-        expect(container.textContent).toContain("Grant grant-b · Approved by client #5");
+        expect(container.textContent).toContain("Grant grant-b · Approved by client #5 · 1m ago");
         expect(container.textContent).toContain("Started with project grant grant-a · Client #4");
         await click(button(container, "Revoke grant"));
-        expect(write).toHaveBeenCalledWith("pj_1", { op: "revoke", version: 5, grant_id: "grant-b" });
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe("Offline");
+        await click(button(container, "Revoke grant"));
+        expect(write.mock.calls).toEqual([
+            ["pj_1", { op: "revoke", version: 5, grant_id: "grant-b" }],
+            ["pj_1", { op: "revoke", version: 5, grant_id: "grant-b" }],
+        ]);
         await act(async () => root.render(page({ ...initial, version: 6, launches }, write)));
         expect(container.textContent).not.toContain("Saved grant");
         expect(container.textContent).toContain("Started with project grant grant-a · Client #4");
+        await act(async () => root.unmount());
+    });
+
+    it("clears a lost response error when live data confirms the selected scope", async () => {
+        const grant = { id: "saved", actor_device_id: 5, created_at: 6_000, entries: [launch] };
+        const write = jest.fn().mockResolvedValue("Offline");
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        await act(async () => root.render(page(initial, write)));
+        await click(container.querySelector<HTMLInputElement>(".mj_ProjectLaunch input")!);
+        await click(button(container, "Pre-approve selected launches"));
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe("Offline");
+        await act(async () => root.render(page({ ...initial, version: 6, grant }, write)));
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        await act(async () => root.unmount());
+    });
+
+    it("does not offer a failed revoke as a retry against a new grant", async () => {
+        const grant = { id: "original", actor_device_id: 5, created_at: 6_000, entries: [launch] };
+        const write = jest.fn().mockResolvedValue("Offline");
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        await act(async () => root.render(page({ ...initial, grant }, write)));
+        await click(button(container, "Revoke grant"));
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe("Offline");
+        await act(async () => root.render(page({ ...initial, version: 6 }, write)));
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        await act(async () => root.render(page({ ...initial, version: 7, grant: { ...grant, id: "other" } }, write)));
+        expect(container.textContent).not.toContain("Offline");
+        expect(write).toHaveBeenCalledTimes(1);
         await act(async () => root.unmount());
     });
 
@@ -367,6 +405,11 @@ describe("ProjectPage launch approvals", () => {
                     { ...claim, spawn_id: "spawn-a", state: "failed", error_code: "bad_workdir" },
                     { ...claim, spawn_id: "spawn-b", state: "released", error_code: "grant_runtime_mismatch" },
                     { ...claim, spawn_id: "spawn-c", state: "failed", error_code: "already_assigned" },
+                    {
+                        ...claim,
+                        spawn_id: "spawn-d",
+                        state: "cancelled" as ProjectLaunchApproval["launches"][number]["state"],
+                    },
                 ],
             }),
         );
@@ -374,6 +417,7 @@ describe("ProjectPage launch approvals", () => {
         expect(history?.textContent).toContain("The workspace folder is unavailable on the target box.");
         expect(history?.textContent).toContain("The box cannot run the approved model or effort.");
         expect(history?.textContent).toContain("The mission already has a worker.");
+        expect(history?.textContent).toContain("Launch state (cancelled) · Grant grant-a · Client #4 · 1m ago");
     });
 
     it("refreshes project detail after a write and after a stale conflict", async () => {
@@ -392,7 +436,7 @@ describe("ProjectPage launch approvals", () => {
             writeProjectLaunchApproval: jest
                 .fn()
                 .mockResolvedValueOnce({ ok: true, grant_id: "grant-a", version: 6 })
-                .mockRejectedValueOnce(new JournalApiError("stale", 409)),
+                .mockRejectedValueOnce(new JournalApiError("stale", 409, "launch_approval_changed")),
         };
         Object.assign(client, {
             api,
@@ -448,7 +492,91 @@ describe("ProjectPage launch approvals", () => {
         return { client, api, internals, frame, invalidate, detail };
     }
 
+    it.each([
+        ["project_closed", "This project is closed."],
+        ["project_not_managed", "This project does not support launch approvals."],
+        ["idempotency_conflict", "This approval request was already used for a different selection."],
+        ["other_conflict", "Launch approval failed (other_conflict)."],
+    ])("reports %s without prompting a stale-scope retry", async (code, message) => {
+        const { client, api, detail } = openProjectClient();
+        Object.assign(api, {
+            writeProjectLaunchApproval: jest.fn().mockRejectedValue(new JournalApiError("Conflict", 409, code)),
+        });
+        await expect(
+            client.writeTrackerProjectLaunchApproval(detail.project.id, {
+                op: "create",
+                version: 5,
+                entries: [launch],
+                idempotency_key: "test-key",
+            }),
+        ).resolves.toBe(message);
+    });
+
+    afterEach(() => jest.useRealTimers());
+
+    it.each(["frame", "response"])(
+        "coalesces a write and live refresh (%s first) and follows later changes",
+        async (first) => {
+            jest.useFakeTimers();
+            const { client, api, invalidate, detail } = openProjectClient();
+            const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 6 } });
+            api.project.mockResolvedValue(updated);
+            Object.assign(api, {
+                writeProjectLaunchApproval: jest.fn().mockResolvedValue({ ok: true, grant_id: "grant-a", version: 6 }),
+            });
+            if (first === "frame") await invalidate(detail.project.id);
+            const writing = client.writeTrackerProjectLaunchApproval(detail.project.id, {
+                op: "revoke",
+                version: 5,
+                grant_id: "grant-a",
+            });
+            await Promise.resolve();
+            if (first === "response") await invalidate(detail.project.id);
+            await jest.advanceTimersByTimeAsync(100);
+            await expect(writing).resolves.toBeNull();
+            expect(api.project).toHaveBeenCalledTimes(1);
+            expect(client.getSnapshot().trackerProject).toEqual(updated);
+            const later = trackerProjectDetail({ launch_approval: { ...initial, version: 7 } });
+            api.project.mockResolvedValue(later);
+            await invalidate(detail.project.id);
+            await jest.advanceTimersByTimeAsync(100);
+            expect(client.getSnapshot().trackerProject).toEqual(later);
+        },
+    );
+
+    it.each(["frame", "write", "direct"])(
+        "does not leave a write waiting for a superseded %s refresh",
+        async (first) => {
+            jest.useFakeTimers();
+            const { client, api, invalidate, detail } = openProjectClient();
+            const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 6 } });
+            api.project.mockReturnValueOnce(new Promise(() => undefined)).mockResolvedValue(updated);
+            Object.assign(api, {
+                writeProjectLaunchApproval: jest.fn().mockResolvedValue({ ok: true, grant_id: "grant-a", version: 6 }),
+            });
+            if (first === "frame") {
+                await invalidate(detail.project.id);
+                await jest.advanceTimersByTimeAsync(100);
+            }
+            const sent = jest.fn();
+            void client
+                .writeTrackerProjectLaunchApproval(detail.project.id, {
+                    op: "revoke",
+                    version: 5,
+                    grant_id: "grant-a",
+                })
+                .then(sent);
+            await jest.advanceTimersByTimeAsync(100);
+            if (first === "direct") await client.loadProject(detail.project.num);
+            else await invalidate(detail.project.id);
+            await jest.advanceTimersByTimeAsync(100);
+            expect(client.getSnapshot().trackerProject).toEqual(updated);
+            expect(sent).toHaveBeenCalledWith(null);
+        },
+    );
+
     it("refreshes only the visible matching project after a valid launch approval frame", async () => {
+        jest.useFakeTimers();
         const { client, api, internals, frame, invalidate, detail } = openProjectClient(
             trackerProjectDetail({ launch_approval: { ...initial, proposals: [] } }),
         );
@@ -459,6 +587,7 @@ describe("ProjectPage launch approvals", () => {
         await invalidate("pj_2");
         expect(api.project).not.toHaveBeenCalled();
         await invalidate(detail.project.id);
+        await jest.advanceTimersByTimeAsync(100);
         expect(api.project.mock.calls).toEqual([[detail.project.num]]);
         expect(client.getSnapshot().trackerProject).toEqual(updated);
         internals.state = {
@@ -468,10 +597,11 @@ describe("ProjectPage launch approvals", () => {
         await invalidate(detail.project.id);
         client.closeTrackerView();
         await invalidate(detail.project.id);
+        await jest.advanceTimersByTimeAsync(100);
         expect(api.project).toHaveBeenCalledTimes(1);
     });
 
-    it("rechecks a launch approval change received before a deep-linked project finishes loading", async () => {
+    it.each([false, true])("rechecks a change while resolving a deep link (merged: %s)", async (merged) => {
         const { client, api, internals, invalidate, detail } = openProjectClient();
         const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 6 } });
         let finish!: (value: typeof detail) => void;
@@ -479,17 +609,60 @@ describe("ProjectPage launch approvals", () => {
             .mockImplementationOnce(() => new Promise<typeof detail>((resolve) => (finish = resolve)))
             .mockResolvedValue(updated);
         internals.state = { ...internals.state, trackerProject: null };
-        const loading = client.loadProject(detail.project.num);
+        const source = { num: 987, id: "pj_source" };
+        const selected = merged ? source : detail.project;
+        internals.state = {
+            ...internals.state,
+            trackerView: { open: true, view: "missions", selectedProjectId: selected.num },
+        };
+        if (merged) updated.merged_from = source;
+        const loading = client.loadProject(selected.num);
         await invalidate("pj_2");
         expect(api.project).toHaveBeenCalledTimes(1);
-        await invalidate(detail.project.id);
-        finish(detail);
+        await invalidate(selected.id);
+        finish({ ...detail, merged_from: merged ? source : undefined });
         await loading;
-        expect(api.project.mock.calls).toEqual([[detail.project.num], [detail.project.num]]);
+        expect(api.project.mock.calls).toEqual([[selected.num], [selected.num]]);
         expect(client.getSnapshot().trackerProject).toEqual(updated);
     });
 
-    it("refreshes an open project at reconnect after missing its live invalidation", async () => {
+    it("keeps the new selection when an invalidated deep link finishes during navigation", async () => {
+        jest.useFakeTimers();
+        const { client, api, internals, invalidate, detail } = openProjectClient();
+        internals.state = { ...internals.state, trackerProject: null };
+        let finish!: (value: typeof detail) => void;
+        const next = trackerProjectDetail({ project: trackerProject({ id: "pj_next", num: 25 }) });
+        api.project.mockReturnValueOnce(new Promise((resolve) => (finish = resolve))).mockResolvedValue(next);
+        const first = client.loadProject(detail.project.num);
+        await invalidate(detail.project.id);
+        internals.state = { ...internals.state, trackerView: { open: true, view: "missions", selectedProjectId: 25 } };
+        const second = client.scheduleProjectLoad(25);
+        finish(detail);
+        await first;
+        await jest.advanceTimersByTimeAsync(100);
+        await second;
+        expect(api.project.mock.calls).toEqual([[detail.project.num], [25]]);
+        expect(client.getSnapshot().trackerProject).toEqual(next);
+    });
+
+    it("lets Tracker finish the initial project load on first connect", async () => {
+        const { client, api, internals, detail } = openProjectClient();
+        internals.state = { ...internals.state, trackerProject: null };
+        Object.assign(client, {
+            database: { outbox: jest.fn().mockResolvedValue([]), cursor: jest.fn().mockResolvedValue(undefined) },
+            connection: { send: jest.fn() },
+            loadInbox: jest.fn(),
+            refreshConversations: jest.fn(),
+        });
+        const loading = client.scheduleProjectLoad(detail.project.num);
+        await internals.handleReady({ kind: "control", op: "hello_ok" });
+        await loading;
+        expect(api.project).toHaveBeenCalledTimes(1);
+        expect(client.getSnapshot().trackerProject).toEqual(detail);
+    });
+
+    it.each([false, true])("refreshes on reconnect even with an older read in flight (%s)", async (reading) => {
+        jest.useFakeTimers();
         const { client, api, internals, detail } = openProjectClient();
         const updated = trackerProjectDetail({ launch_approval: { ...initial, version: 7 } });
         api.project.mockResolvedValue(updated);
@@ -499,8 +672,14 @@ describe("ProjectPage launch approvals", () => {
             loadInbox: jest.fn(),
             refreshConversations: jest.fn(),
         });
+        if (reading) {
+            internals.state = { ...internals.state, trackerProject: null };
+            api.project.mockReturnValueOnce(new Promise(() => undefined));
+            void client.loadProject(detail.project.num);
+        }
         await internals.handleReady({ kind: "control", op: "hello_ok" });
-        expect(api.project.mock.calls).toEqual([[detail.project.num]]);
+        await jest.advanceTimersByTimeAsync(100);
+        expect(api.project).toHaveBeenCalledTimes(reading ? 2 : 1);
         expect(client.getSnapshot().trackerProject).toEqual(updated);
     });
 });

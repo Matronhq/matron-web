@@ -47,6 +47,7 @@ interface FakeClient {
     loadMissions: jest.Mock;
     loadProjects: jest.Mock;
     loadProject: jest.Mock;
+    scheduleProjectLoad: jest.Mock;
     openTrackerProject: jest.Mock;
     loadInbox: jest.Mock;
     loadMission: jest.Mock;
@@ -68,6 +69,7 @@ function fakeClient(): FakeClient {
         loadMissions: jest.fn().mockResolvedValue(undefined),
         loadProjects: jest.fn().mockResolvedValue(undefined),
         loadProject: jest.fn().mockResolvedValue(undefined),
+        scheduleProjectLoad: jest.fn().mockResolvedValue(undefined),
         openTrackerProject: jest.fn(),
         loadInbox: jest.fn().mockResolvedValue(undefined),
         loadMission: jest.fn().mockResolvedValue(undefined),

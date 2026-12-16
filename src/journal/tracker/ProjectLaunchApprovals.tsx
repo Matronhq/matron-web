@@ -14,6 +14,7 @@ import type {
     ProjectLaunchProposal,
     ProjectLaunchSelection,
 } from "../types";
+import { formatRelativeTime } from "./format";
 
 function scopeKey(scope: ProjectLaunchSelection): string {
     return JSON.stringify([scope.mission_id, scope.target_device_id, scope.revision]);
@@ -100,17 +101,34 @@ export function ProjectLaunchApprovals({
     approval,
     missions,
     canApprove,
+    now,
     onWrite,
 }: {
     approval: ProjectLaunchApproval;
     missions: Mission[];
     canApprove: boolean;
+    now: number;
     onWrite?: (change: ProjectLaunchApprovalWrite) => Promise<string | null>;
 }): React.ReactElement {
     const { version, proposals, grant, launches } = approval;
     const [selection, setSelection] = useState<{ version: number; keys: string[] }>({ version, keys: [] });
     const [pending, setPending] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [failure, setFailure] = useState<{ change: ProjectLaunchApprovalWrite; message: string } | null>(null);
+    // A live refresh can confirm the result even if the response was lost.
+    // Never suggest retrying an old revoke against a replacement grant.
+    let error = failure?.message;
+    if (failure && failure.change.version !== version) {
+        const { change } = failure;
+        if (change.op === "revoke") {
+            error = grant ? "The grant changed. Review the current grant before revoking it." : undefined;
+        } else if (
+            grant &&
+            grant.entries.length === change.entries.length &&
+            change.entries.every((entry) => grant.entries.some((saved) => scopeKey(entry) === scopeKey(saved)))
+        ) {
+            error = undefined;
+        }
+    }
     const submitted = useRef<Extract<ProjectLaunchApprovalWrite, { op: "create" }> | null>(null);
     // Review again after a version change, even if the same pairs are present.
     const selected = selection.version === version ? selection.keys : [];
@@ -122,11 +140,11 @@ export function ProjectLaunchApprovals({
     const write = async (change: ProjectLaunchApprovalWrite): Promise<void> => {
         if (!onWrite || pending) return;
         setPending(true);
-        setError(null);
+        setFailure(null);
         try {
             const error = await onWrite(change);
-            setError(error);
-            if (!error) {
+            if (error) setFailure({ change, message: error });
+            else {
                 setSelection({ version, keys: [] });
                 submitted.current = null;
             }
@@ -207,8 +225,8 @@ export function ProjectLaunchApprovals({
                 <>
                     <h3 className="mj_ProjectSection_head">Saved grant</h3>
                     <p className="mj_TrackerCaption">
-                        Grant {grant.id} · Approved by client #{grant.actor_device_id} on{" "}
-                        {new Date(grant.created_at).toLocaleString()}
+                        Grant {grant.id} · Approved by client #{grant.actor_device_id} ·{" "}
+                        {formatRelativeTime(grant.created_at, now)}
                     </p>
                     <ul className="mj_ProjectLaunch_list" aria-label="Approved launches">
                         {grant.entries.map((scope) => {
@@ -248,8 +266,11 @@ export function ProjectLaunchApprovals({
                                     #{launch.target_device_id}
                                 </strong>
                                 <p className="mj_TrackerCaption">
-                                    {launchStates[launch.state]} {launch.grant_id} · Client #{launch.actor_device_id} ·{" "}
-                                    {new Date(launch.claimed_at).toLocaleString()}
+                                    {Object.hasOwn(launchStates, launch.state)
+                                        ? launchStates[launch.state]
+                                        : `Launch state (${launch.state}) · Grant`}{" "}
+                                    {launch.grant_id} · Client #{launch.actor_device_id} ·{" "}
+                                    {formatRelativeTime(launch.claimed_at, now)}
                                 </p>
                                 {typeof launch.error_code === "string" && launch.error_code && (
                                     <p className="mj_TrackerCaption">

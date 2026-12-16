@@ -241,6 +241,7 @@ export function ProjectPage({
                             <ProjectLaunchApprovals
                                 key={project.id}
                                 approval={detail.launch_approval}
+                                now={now}
                                 missions={missions}
                                 canApprove={project.state === "open"}
                                 onWrite={
