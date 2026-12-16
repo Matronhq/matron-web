@@ -220,6 +220,42 @@ describe("agent_spawn card dispatch", () => {
         );
     });
 
+    it.each(["accepted", "conflict"])("keeps a pending answer across a chat fallback (%s)", async (result) => {
+        const request = spawnCardEvent({ model: "old" });
+        const client = signedInClient({ events: [request] });
+        const answer = deferred<void>();
+        const send = jest.spyOn(client, "answerAgentSpawn").mockReturnValue(answer.promise);
+        rendered = await renderClient(client);
+        const approve = () => rendered!.container.querySelector<HTMLButtonElement>(".mj_PromptOption_affirmative")!;
+        await act(async () => approve().click());
+        const marker: JournalEvent = {
+            ...request,
+            seq: 41,
+            type: "item",
+            payload: {
+                consent: "spawn",
+                spawn_manual_fallback: { request_id: "spawn-1", reason: "Review defaults", runtime: {} },
+            },
+        };
+        await act(async () => internals(client).patch({ events: [request, marker] }));
+        expect(rendered.container.textContent).toContain("Review defaults");
+        expect(send.mock.calls[0][2]?.aborted).toBe(false);
+        expect(approve().disabled).toBe(true);
+        if (result === "conflict") {
+            await act(async () => answer.reject(new JournalApiError("conflict", 409)));
+            expect(approve()?.disabled).toBe(false);
+            expect(send).toHaveBeenCalledTimes(1);
+            return;
+        }
+        await act(async () => answer.resolve());
+        await act(async () => approve().click());
+        expect(send).toHaveBeenCalledTimes(1);
+        await act(async () =>
+            internals(client).patch({ events: [request, marker, spawnOutcomeEvent("started", {}, 42)] }),
+        );
+        expect(rendered.container.querySelector(".mj_Answered")?.textContent).toBe("Started");
+    });
+
     it("reopens the same live card with its new runtime after a grant returns to manual approval", async () => {
         const request = spawnCardEvent({ agent: "claude", model: "opus", effort: "max" });
         const client = signedInClient({ events: [request] });

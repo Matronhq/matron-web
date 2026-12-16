@@ -171,6 +171,15 @@ describe("spawnConsentRowsIn", () => {
             fallback(25, { runtime: { model: 4 } }),
         ];
         expect(spawnConsentRowsIn([request, ...unrelated], "spawn-1")).toEqual({ request, outcome: null });
+        const defaults = fallback(20, { runtime: { agent: null, model: null, effort: null } });
+        const restored = spawnConsentRowsIn([defaults, request, ...unrelated], "spawn-1");
+        expect(restored.manualFallbackSeq).toBe(20);
+        expect(restored.request?.payload).toEqual({
+            kind: "agent_spawn",
+            request_id: "spawn-1",
+            task: "Run the suite",
+            manual_approval_reason: "The box cannot run the approved model.",
+        });
         const rows = spawnConsentRowsIn(
             [request, fallback(18, { reason: "Old update" }), fallback(20), ...unrelated, outcome(26)],
             "spawn-1",

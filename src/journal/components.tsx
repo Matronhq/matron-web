@@ -5577,11 +5577,12 @@ export function EventContent({
                 // spawn card read-only instead so the request is visible but not tappable.
                 const answerable = isAnswerableAgentSpawn(event.payload);
                 const update = spawnFallbacks.get(spawnFallbackKey(event.convo_id, requestId));
-                const fallback = update && update.seq > event.seq ? update : undefined;
+                const { request, manualFallbackSeq } = applySpawnManualFallback(event, update);
                 return (
                     <AgentSpawnCard
-                        key={`${event.convo_id}:${event.seq}:${fallback?.seq ?? ""}`}
-                        event={applySpawnManualFallback(event, fallback)}
+                        key={`${event.convo_id}:${event.seq}`}
+                        event={request}
+                        manualFallbackSeq={manualFallbackSeq}
                         outcome={(requestId ? spawnOutcomes.get(requestId) : undefined) ?? null}
                         coordinatorDecision={coordinatorDecisions.get(agentChatCardKey(event))}
                         isReadOnly={isReadOnly || !answerable}

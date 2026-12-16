@@ -1886,7 +1886,11 @@ function spawnManualFallback(event: JournalEvent): (SpawnManualFallback & { requ
     )
         return undefined;
     const options = runtime as Record<string, unknown>;
-    if (SPAWN_RUNTIME_FIELDS.some((field) => Object.hasOwn(options, field) && typeof options[field] !== "string")) {
+    if (
+        SPAWN_RUNTIME_FIELDS.some(
+            (field) => Object.hasOwn(options, field) && options[field] !== null && typeof options[field] !== "string",
+        )
+    ) {
         return undefined;
     }
     return { requestId: request_id, seq: event.seq, reason, runtime: options };
@@ -1903,15 +1907,18 @@ export function readSpawnManualFallbacks(events: readonly JournalEvent[]): Map<s
     return fallbacks;
 }
 
-export function applySpawnManualFallback(request: JournalEvent, fallback?: SpawnManualFallback): JournalEvent {
-    if (!fallback || fallback.seq <= request.seq) return request;
+export function applySpawnManualFallback(
+    request: JournalEvent,
+    fallback?: SpawnManualFallback,
+): { request: JournalEvent; manualFallbackSeq?: number } {
+    if (!fallback || fallback.seq <= request.seq) return { request };
     const payload: EventPayload = { ...request.payload, manual_approval_reason: fallback.reason };
     for (const field of SPAWN_RUNTIME_FIELDS) {
         const value = fallback.runtime[field];
         if (typeof value === "string") payload[field] = value;
         else delete payload[field];
     }
-    return { ...request, payload };
+    return { request: { ...request, payload }, manualFallbackSeq: fallback.seq };
 }
 
 /** One agent-spawn ask as a conversation's events tell it: its card and its outcome, if any. */
@@ -1930,17 +1937,21 @@ export interface SpawnConsentRows {
  * names it, and the last outcome for it should there ever be two (the timeline's own rule).
  */
 export function findSpawnConsentRows(events: readonly JournalEvent[], requestId: string): SpawnConsentRows {
-    let request: JournalEvent | null = null;
+    const request = events.find(
+        (event) =>
+            event.type === "permission_request" &&
+            event.payload.kind === "agent_spawn" &&
+            event.payload.request_id === requestId,
+    );
     let outcome: EventPayload | null = null;
+    let fallback: SpawnManualFallback | undefined;
     for (const event of events) {
-        if (event.payload.request_id !== requestId) continue;
-        if (event.type === "permission_request" && event.payload.kind === "agent_spawn") request ??= event;
-        else if (event.type === "spawn_outcome") outcome = event.payload;
+        if (event.type === "spawn_outcome" && event.payload.request_id === requestId) outcome = event.payload;
+        if (!request || event.convo_id !== request.convo_id || (fallback && event.seq <= fallback.seq)) continue;
+        const update = spawnManualFallback(event);
+        if (update?.requestId === requestId) fallback = update;
     }
-    if (!request) return { request, outcome };
-    const fallback = readSpawnManualFallbacks(events).get(spawnFallbackKey(request.convo_id, requestId));
-    if (!fallback || fallback.seq <= request.seq) return { request, outcome };
-    return { request: applySpawnManualFallback(request, fallback), outcome, manualFallbackSeq: fallback.seq };
+    return request ? { ...applySpawnManualFallback(request, fallback), outcome } : { request: null, outcome };
 }
 
 export function spawnOutcomeSnippet(payload: EventPayload): string {

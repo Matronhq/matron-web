@@ -104,6 +104,7 @@ function spawnRunsLabel(payload: EventPayload): string {
 
 export function AgentSpawnCard({
     event,
+    manualFallbackSeq,
     outcome,
     coordinatorDecision,
     isReadOnly = false,
@@ -114,6 +115,7 @@ export function AgentSpawnCard({
     onStopSession,
 }: {
     event: JournalEvent;
+    manualFallbackSeq?: number;
     outcome: EventPayload | null;
     /** The Coordinator's answer to this card, when it gave one. */
     coordinatorDecision?: CoordinatorDecision;
@@ -190,9 +192,22 @@ export function AgentSpawnCard({
         };
     }, []);
 
+    // A newer manual request reopens a locally settled card. An answer already
+    // on its way still owns its POST and confirmation timeout.
+    const lastFallback = useRef(manualFallbackSeq);
+    useEffect(() => {
+        if (manualFallbackSeq === undefined || manualFallbackSeq <= (lastFallback.current ?? -1)) return;
+        lastFallback.current = manualFallbackSeq;
+        if (phaseRef.current !== "sending") {
+            setAccepted(null);
+            setLocalPhase("idle");
+        }
+    }, [manualFallbackSeq]);
+
     const handleAnswer = (decision: AgentSpawnDecision): void => {
         if (resolved || settled || coordinatorAnswered || phaseRef.current === "sending") return;
         const attemptId = ++attemptIdRef.current;
+        const fallbackAtTap = lastFallback.current;
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
@@ -208,7 +223,10 @@ export function AgentSpawnCard({
                 // this settlement is stale and must not touch state.
                 if (!mountedRef.current || attemptId !== attemptIdRef.current) return;
                 if (error instanceof JournalApiError && error.status === 409) {
-                    setLocalPhase(error.body?.detail === "continuation_blocked" ? "blocked" : "already-answered");
+                    // A grant can claim the ask, then return it to manual approval
+                    // before the rejection for that earlier claim reaches us.
+                    if (error.body?.detail === "continuation_blocked") setLocalPhase("blocked");
+                    else setLocalPhase(lastFallback.current !== fallbackAtTap ? "idle" : "already-answered");
                 } else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
                 // A spawn onto a protected box: approving it needs the user's approval key, which
                 // only the iPhone and Mac apps hold. Deny still works here.

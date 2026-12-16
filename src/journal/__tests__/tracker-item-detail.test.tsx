@@ -1567,6 +1567,40 @@ describe("ItemDetail spawn consent", () => {
         expect(button(container, "Approve")!.disabled).toBe(true);
     });
 
+    it("keeps the in-flight answer and its acknowledgement across a Tracker fallback", async () => {
+        const client = fakeClient();
+        client.spawnConsentRows.mockResolvedValue(rows());
+        let accept!: () => void;
+        client.answerSpawnConsent.mockReturnValue(new Promise<void>((resolve) => (accept = resolve)));
+        const { container, root } = await render(client, consentItem());
+        await act(async () => button(container, "Approve")!.click());
+        client.getSnapshot.mockReturnValue({ conversations: [{ id: "c1", last_seq: 41 }] });
+        client.spawnConsentRows.mockResolvedValue(
+            rows({ request: spawnCard({ manual_approval_reason: "Review defaults" }), manualFallbackSeq: 41 }),
+        );
+        const update = (item: TrackerItem) =>
+            act(async () => {
+                root.render(
+                    <ItemDetail
+                        item={item}
+                        comments={[]}
+                        client={client as unknown as MatronJournalClient}
+                        onBack={jest.fn()}
+                    />,
+                );
+            });
+        await update(consentItem());
+        expect(container.textContent).toContain("Review defaults");
+        expect(client.answerSpawnConsent.mock.calls[0][3].aborted).toBe(false);
+        expect(button(container, "Approve")!.disabled).toBe(true);
+        await act(async () => button(container, "Approve")!.click());
+        expect(client.answerSpawnConsent).toHaveBeenCalledTimes(1);
+        await act(async () => accept());
+        await update(consentItem({ state: "closed", awaiting: null, resolution: "decided" }));
+        expect(container.textContent).toContain("Approved — starting the session");
+        await act(async () => root.unmount());
+    });
+
     it("says what the user did once the journal closes the item after an accepted approval", async () => {
         const client = fakeClient();
         client.spawnConsentRows.mockResolvedValue(rows());
