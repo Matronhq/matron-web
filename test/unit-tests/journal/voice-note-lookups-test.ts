@@ -14,7 +14,7 @@ interface Call {
     reject: (error: unknown) => void;
 }
 
-function harness(options = { maxInFlight: 3, rounds: 3, waitSeconds: 20 }) {
+function harness(options = { maxInFlight: 3, rounds: 3, waitSeconds: 20, retryAfterMs: 30_000 }) {
     const calls: Call[] = [];
     const lookups = new VoiceNoteLookups(
         (blobRef, wait) =>
@@ -70,18 +70,62 @@ describe("VoiceNoteLookups", () => {
         expect(lookups.get("a")).toEqual({ state: "none" });
     });
 
-    it("shows nothing for failures, errors and empty words", async () => {
+    it("settles failures, a 404 and empty words as nothing to show", async () => {
+        jest.useFakeTimers();
+        try {
+            const { calls, lookups } = harness();
+            lookups.request("failed");
+            lookups.request("missing");
+            lookups.request("empty");
+            calls[0].resolve({ status: "failed" });
+            calls[1].reject(Object.assign(new Error("Not found"), { status: 404 }));
+            calls[2].resolve({ status: "done", transcript: "  " });
+            await flush();
+            jest.advanceTimersByTime(60_000);
+            for (const ref of ["failed", "missing", "empty"]) {
+                expect(lookups.get(ref)).toEqual({ state: "none" });
+                lookups.request(ref);
+            }
+            expect(calls).toHaveLength(3);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("forgets a lookup that got no answer after a while, so it is asked again", async () => {
+        jest.useFakeTimers();
+        try {
+            const { calls, lookups } = harness();
+            lookups.request("offline");
+            lookups.request("server-error");
+            calls[0].reject(new Error("Could not reach the journal server."));
+            calls[1].reject(Object.assign(new Error("Bad gateway"), { status: 502 }));
+            await flush();
+            expect(lookups.get("offline")).toEqual({ state: "none" });
+            lookups.request("offline");
+            expect(calls).toHaveLength(2);
+            jest.advanceTimersByTime(30_000);
+            expect(lookups.get("offline")).toBeUndefined();
+            expect(lookups.get("server-error")).toBeUndefined();
+            lookups.request("offline");
+            expect(calls.map((call) => call.blobRef)).toEqual(["offline", "server-error", "offline"]);
+            calls[2].resolve({ status: "done", transcript: "words at last" });
+            await flush();
+            expect(lookups.get("offline")).toEqual({ state: "words", words: "words at last" });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("bumps its version on every change", async () => {
         const { calls, lookups } = harness();
-        lookups.request("failed");
-        lookups.request("error");
-        lookups.request("empty");
-        calls[0].resolve({ status: "failed" });
-        calls[1].reject(new Error("404"));
-        calls[2].resolve({ status: "done", transcript: "  " });
+        const before = lookups.version();
+        lookups.request("a");
+        expect(lookups.version()).toBeGreaterThan(before);
+        const asked = lookups.version();
+        calls[0].resolve({ status: "done", transcript: "x" });
         await flush();
-        expect(lookups.get("failed")).toEqual({ state: "none" });
-        expect(lookups.get("error")).toEqual({ state: "none" });
-        expect(lookups.get("empty")).toEqual({ state: "none" });
+        expect(lookups.version()).toBeGreaterThan(asked);
     });
 
     it("drops answers that arrive after clear()", async () => {

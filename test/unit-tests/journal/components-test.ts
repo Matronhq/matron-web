@@ -3094,6 +3094,54 @@ describe("attachment composer", () => {
         expect(rendered.container.querySelector(".mj_VoiceNoteTranscribing")).toBeNull();
     });
 
+    it("asks the journal about fresh paired notes and corrects a pairing made by order", async () => {
+        const now = Date.now();
+        const voice = (seq: number, blob: string): JournalEvent => ({
+            seq,
+            convo_id: "c1",
+            ts: now - 60_000 + seq * 1000,
+            sender: "user:2",
+            type: "file",
+            payload: { blob_ref: blob, name: "voice-note.m4a", content_type: "audio/mp4", size: 1000 },
+        });
+        const copyOf = (seq: number, words: string): JournalEvent => ({
+            seq,
+            convo_id: "c1",
+            ts: now - 60_000 + seq * 1000,
+            sender: "agent:1",
+            type: "text",
+            payload: { body: `[Voice note transcription]: ${words}` },
+        });
+        // Two notes, then their two copies: by order alone the first copy goes to the newer note.
+        const client = signedInClient({
+            events: [
+                voice(1, "blob-first"),
+                voice(2, "blob-second"),
+                copyOf(3, "first words"),
+                copyOf(4, "second words"),
+            ],
+        });
+        jest.spyOn(client, "mediaUrl").mockResolvedValue("blob:https://journal.example/voice");
+        const journal: Record<string, string> = { "blob-first": "first words", "blob-second": "second words" };
+        const api = {
+            mediaTranscript: jest.fn(async (blob: string) => ({ status: "done", transcript: journal[blob] })),
+        };
+        (client as unknown as { api: unknown }).api = api;
+        rendered = await renderClient(client);
+        const wordsOf = (seq: number): string | null | undefined =>
+            rendered!.container.querySelector(`[data-event-id="${seq}"] .mj_VoiceNoteTranscript`)?.textContent;
+        await act(async () => {
+            for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
+
+        expect(api.mediaTranscript).toHaveBeenCalledWith("blob-first", 0);
+        expect(api.mediaTranscript).toHaveBeenCalledWith("blob-second", 0);
+        expect(wordsOf(1)).toBe("first words");
+        expect(wordsOf(2)).toBe("second words");
+        expect(rendered.container.querySelector('[data-event-id="3"]')).toBeNull();
+        expect(rendered.container.querySelector('[data-event-id="4"]')).toBeNull();
+    });
+
     it("keeps a picked audio file's name and asks for no words", async () => {
         const client = signedInClient({
             events: [

@@ -56,33 +56,49 @@ export interface VoiceNoteFold {
     words: ReadonlyMap<number, string>;
     /** Seqs of the bridge copies folded into a voice note, which the timeline leaves out. */
     hiddenCopies: ReadonlySet<number>;
+    /** For each folded copy, the seq of the (first) voice note it was folded into: where a jump to
+     *  the copy lands instead. */
+    copyNote: ReadonlyMap<number, number>;
 }
 
-export const EMPTY_VOICE_NOTE_FOLD: VoiceNoteFold = { words: new Map(), hiddenCopies: new Set() };
+export const EMPTY_VOICE_NOTE_FOLD: VoiceNoteFold = { words: new Map(), hiddenCopies: new Set(), copyNote: new Map() };
+
+/** The journal's own words for a voice note, where the client knows them (its transcript lookup,
+ *  or the words an expired note carries), else `undefined`. */
+export type VoiceNoteJournalWords = (note: JournalEvent) => string | undefined;
 
 /**
  * Pairs each of the bridge's "[Voice note transcription]: …" copies with the voice notes it
  * repeats, so the words show in the note's own bubble and the copy is not drawn on its own.
  *
- * The copy names no note, so the pairing goes by order. The bridge posts a copy once the words
- * reach the agent: straight after the note or, while the agent is busy, at the end of its turn with
- * one paragraph per note queued during it. A note whose words never arrive (an empty recording, a
- * failed transcription) gets no copy at all. So each copy takes the most recent waiting notes at
- * most a day older than it, as many as it has paragraphs, matched in order. Taking the most recent
- * ones rather than the oldest keeps a note that never got a copy from stealing the next note's
- * words. A copy that cannot pair every paragraph stays a message of its own.
+ * The copy names no note. The bridge posts it once the words reach the agent: straight after the
+ * note or, while the agent is busy, at the end of its turn with one paragraph per note queued
+ * during it, in the order they were sent. A note whose words never arrive (an empty recording, a
+ * failed transcription) gets no copy at all.
+ *
+ * Text first: the bridge copies the journal's words verbatim, so a paragraph goes to the waiting
+ * note (at most a day older than the copy) whose known journal words are exactly that paragraph,
+ * the most recent if several are. The paragraphs left then go, in order, to the most recent waiting
+ * notes whose words are not known yet; a note whose known words matched nothing never takes a
+ * paragraph by order. Taking the most recent rather than the oldest keeps a note that never got a
+ * copy from stealing the next note's words. A copy that cannot place every paragraph stays a
+ * message of its own.
  *
  * Only the rendering changes: the copy stays in the journal, and agents read it as before.
  * `events` must be in timeline order, oldest first.
  */
-export function foldVoiceNotes(events: readonly JournalEvent[]): VoiceNoteFold {
+export function foldVoiceNotes(
+    events: readonly JournalEvent[],
+    journalWords: VoiceNoteJournalWords = voiceNotePayloadTranscript,
+): VoiceNoteFold {
     const words = new Map<number, string>();
     const hiddenCopies = new Set<number>();
-    // Voice notes not yet paired with a copy, oldest first.
-    let waiting: JournalEvent[] = [];
+    const copyNote = new Map<number, number>();
+    // Voice notes not yet paired with a copy, oldest first, with their known journal words.
+    let waiting: { note: JournalEvent; known: string | undefined }[] = [];
     for (const event of events) {
         if (isVoiceNote(event)) {
-            waiting.push(event);
+            waiting.push({ note: event, known: journalWords(event)?.trim() || undefined });
             continue;
         }
         if (event.type !== "text" || event.sender.startsWith("user:")) continue;
@@ -90,13 +106,28 @@ export function foldVoiceNotes(events: readonly JournalEvent[]): VoiceNoteFold {
         if (typeof body !== "string") continue;
         const copied = copiedVoiceNoteWords(body);
         if (!copied) continue;
-        const recent = waiting.filter((note) => event.ts - note.ts <= VOICE_NOTE_MAX_COPY_DELAY_MS);
-        if (recent.length < copied.length) continue;
-        const notes = recent.slice(recent.length - copied.length);
+        const recent = waiting.filter(({ note }) => event.ts - note.ts <= VOICE_NOTE_MAX_COPY_DELAY_MS);
+        const taken = new Set<JournalEvent>();
+        const placed: (JournalEvent | undefined)[] = copied.map((paragraph) => {
+            for (let index = recent.length - 1; index >= 0; index -= 1) {
+                const { note, known } = recent[index];
+                if (known === paragraph && !taken.has(note)) {
+                    taken.add(note);
+                    return note;
+                }
+            }
+            return undefined;
+        });
+        const unplaced = placed.filter((note) => note === undefined).length;
+        const unknown = recent.filter(({ note, known }) => known === undefined && !taken.has(note));
+        if (unknown.length < unplaced) continue;
+        const byOrder = unknown.slice(unknown.length - unplaced).map(({ note }) => note);
+        const notes = placed.map((note) => note ?? byOrder.shift()!);
         notes.forEach((note, index) => words.set(note.seq, copied[index]));
-        waiting = waiting.filter((note) => !notes.includes(note));
+        waiting = waiting.filter(({ note }) => !notes.includes(note));
         hiddenCopies.add(event.seq);
+        copyNote.set(event.seq, notes[0].seq);
     }
     if (hiddenCopies.size === 0) return EMPTY_VOICE_NOTE_FOLD;
-    return { words, hiddenCopies };
+    return { words, hiddenCopies, copyNote };
 }

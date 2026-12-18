@@ -18,8 +18,8 @@ export type VoiceNoteLookup =
     /** The journal is still transcribing it. */
     | { state: "transcribing" }
     | { state: "words"; words: string }
-    /** Nothing to show: transcription off, failed, a journal without the route, or still
-     *  transcribing after every round of asking. */
+    /** Nothing to show: transcription off, failed, a journal without the route, still
+     *  transcribing after every round of asking, or (for a while) no answer at all. */
     | { state: "none" };
 
 export type MediaTranscriptFetcher = (blobRef: string, waitSeconds: number) => Promise<MediaTranscriptResponse>;
@@ -39,15 +39,28 @@ export class VoiceNoteLookups {
     private readonly listeners = new Set<() => void>();
     private inFlight = 0;
     private generation = 0;
+    private changes = 0;
 
     public constructor(
         private readonly fetcher: MediaTranscriptFetcher,
-        private readonly options: { maxInFlight: number; rounds: number; waitSeconds: number } = {
+        private readonly options: {
+            maxInFlight: number;
+            rounds: number;
+            waitSeconds: number;
+            /** How long a lookup that got no answer (a network error, a 5xx) is remembered as
+             *  "nothing" before a later render may ask again. */
+            retryAfterMs: number;
+        } = {
             maxInFlight: 3,
             rounds: 6,
             waitSeconds: 20,
+            retryAfterMs: 30_000,
         },
     ) {}
+
+    /** Bumped on every change, so a caller that folds with the answers can tell when to redo it.
+     *  Bound, for useSyncExternalStore. */
+    public readonly version = (): number => this.changes;
 
     public get(blobRef: string): VoiceNoteLookup | undefined {
         return this.results.get(blobRef);
@@ -93,7 +106,21 @@ export class VoiceNoteLookups {
             let response: MediaTranscriptResponse;
             try {
                 response = await this.fetcher(blobRef, wait);
-            } catch {
+            } catch (error) {
+                if (generation !== this.generation) return;
+                // A 404 is a journal without the route (or the blob gone): settled. Anything else
+                // got no answer, so it is forgotten after a while and a later render asks again.
+                if (!isNotFound(error)) {
+                    this.set(blobRef, NONE);
+                    this.inFlight -= 1;
+                    setTimeout(() => {
+                        if (generation === this.generation && this.results.get(blobRef) === NONE) {
+                            this.results.delete(blobRef);
+                        }
+                    }, this.options.retryAfterMs);
+                    this.pump();
+                    return;
+                }
                 answer = NONE;
                 break;
             }
@@ -117,8 +144,13 @@ export class VoiceNoteLookups {
     }
 
     private notify(): void {
+        this.changes += 1;
         for (const listener of this.listeners) listener();
     }
+}
+
+function isNotFound(error: unknown): boolean {
+    return typeof error === "object" && error !== null && (error as { status?: unknown }).status === 404;
 }
 
 function readAnswer(response: MediaTranscriptResponse): VoiceNoteLookup {

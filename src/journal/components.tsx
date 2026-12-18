@@ -101,6 +101,7 @@ import {
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
 import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
+import type { VoiceNoteLookups } from "./voice-note-lookups";
 import { GoToNumberDialog, NumberSearchResult, useGoToNumberShortcut } from "./goto-number";
 import { renderSnippet } from "./snippet";
 
@@ -5407,11 +5408,16 @@ function VoiceNoteWords({
     const lookups = client.voiceNoteLookups;
     const blobRef = asString(event.payload.blob_ref);
     const known = copied ?? voiceNotePayloadTranscript(event);
-    const ask = !known && blobRef !== "" && event.payload.expired !== true;
+    const fresh = Date.now() - event.ts < FRESH_VOICE_NOTE_MS;
+    // A note with no words yet asks the journal. So does a fresh note already paired with a copy:
+    // the journal's words let the pairing match by text (foldVoiceNotes), which corrects a copy
+    // that order alone gave to the wrong note.
+    const ask = (!known || (fresh && copied !== undefined)) && blobRef !== "" && event.payload.expired !== true;
     const lookup = useSyncExternalStore(lookups.subscribe, () => (ask ? lookups.get(blobRef) : undefined));
+    // Every render: a lookup that got no answer is forgotten after a while, and asked again then.
     useEffect(() => {
         if (ask) lookups.request(blobRef);
-    }, [ask, blobRef, lookups]);
+    });
     const words = known ?? (lookup?.state === "words" ? lookup.words : undefined);
     if (words) {
         return (
@@ -5420,9 +5426,19 @@ function VoiceNoteWords({
             </div>
         );
     }
-    const transcribing =
-        lookup?.state === "transcribing" || (lookup?.state === "asking" && Date.now() - event.ts < FRESH_VOICE_NOTE_MS);
+    const transcribing = lookup?.state === "transcribing" || (lookup?.state === "asking" && fresh);
     return transcribing ? <div className="mj_VoiceNoteTranscribing">Transcribing…</div> : null;
+}
+
+/** The journal's words for a voice note where the client knows them: the words an expired note
+ *  carries, else a finished transcript lookup. Feeds foldVoiceNotes' match by text. */
+function voiceNoteJournalWords(lookups: VoiceNoteLookups): (note: JournalEvent) => string | undefined {
+    return (note) => {
+        const kept = voiceNotePayloadTranscript(note);
+        if (kept) return kept;
+        const lookup = lookups.get(asString(note.payload.blob_ref));
+        return lookup?.state === "words" ? lookup.words : undefined;
+    };
 }
 
 export function EventContent({
@@ -6222,7 +6238,13 @@ function Timeline({
     // One card per tracker item, at its latest card marker, in its latest state (foldItemCards).
     const itemCards = useMemo(() => foldItemCards(state.events), [state.events]);
     // A voice note's words show in its own bubble; the bridge's copy of them is not drawn on its own.
-    const voiceNotes = useMemo(() => foldVoiceNotes(state.events), [state.events]);
+    // Refolded when a transcript lookup answers: the journal's words fix a pairing made by order.
+    const voiceLookups = client.voiceNoteLookups;
+    const voiceLookupsVersion = useSyncExternalStore(voiceLookups.subscribe, voiceLookups.version);
+    const voiceNotes = useMemo(
+        () => foldVoiceNotes(state.events, voiceNoteJournalWords(voiceLookups)),
+        [state.events, voiceLookups, voiceLookupsVersion],
+    );
     const visibleEvents = useMemo(
         () =>
             state.events.filter(
@@ -6540,9 +6562,10 @@ function Timeline({
         const node = scrollRef.current;
         if (!node || !focusTarget || focusTarget.conversationId !== state.selectedConversationId) return;
         client.clearFocusTarget(focusTarget.token);
+        // A hit on a bridge copy folded into a voice note lands on that note.
         const seq = landingSeq(
             visibleEvents.map((event) => event.seq),
-            focusTarget.seq,
+            voiceNotes.copyNote.get(focusTarget.seq) ?? focusTarget.seq,
         );
         const index = seq === undefined ? -1 : rowKeys.indexOf(`${state.selectedConversationId}:e-${seq}`);
         if (index < 0) return;
@@ -6602,7 +6625,16 @@ function Timeline({
             for (const type of userScroll) node.removeEventListener(type, stop);
         };
         place();
-    }, [client, focusTarget, state.selectedConversationId, visibleEvents, rowKeys, reveal, cancelPendingScrollFrame]);
+    }, [
+        client,
+        focusTarget,
+        state.selectedConversationId,
+        visibleEvents,
+        voiceNotes,
+        rowKeys,
+        reveal,
+        cancelPendingScrollFrame,
+    ]);
     useEffect(
         () => () => {
             focusRun.current += 1;
@@ -7834,7 +7866,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
         }
     }
     const itemCards = foldItemCards(events);
-    const voiceNotes = foldVoiceNotes(events);
+    const voiceNotes = foldVoiceNotes(events, voiceNoteJournalWords(client.voiceNoteLookups));
     const agentChatResolutions = readAgentChatResolutions(events);
     const coordinatorDecisions = readCoordinatorDecisions(events);
     const resolvedAction = (itemId: string): ReleasedAction | undefined => releasedActions.get(itemId);

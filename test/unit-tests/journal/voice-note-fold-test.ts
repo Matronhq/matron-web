@@ -147,9 +147,73 @@ describe("foldVoiceNotes", () => {
         expect(foldVoiceNotes([n, bad]).hiddenCopies.size).toBe(0);
     });
 
-    it("pairs a note whose audio expired like any other", () => {
+    it("pairs a note whose audio expired by the words it keeps", () => {
         const n = note(0, { expired: true, transcript: "journal words" });
-        const c = text(MINUTE, copy("copied words"));
-        expect(foldVoiceNotes([n, c]).words.get(n.seq)).toBe("copied words");
+        const c = text(MINUTE, copy("journal words"));
+        const fold = foldVoiceNotes([n, c]);
+        expect(fold.words.get(n.seq)).toBe("journal words");
+        expect(fold.copyNote.get(c.seq)).toBe(n.seq);
+    });
+
+    it("lets the journal's words fix copies that order alone would swap", () => {
+        const first = note(0);
+        const second = note(MINUTE);
+        const copyOfFirst = text(2 * MINUTE, copy("first note words"));
+        const copyOfSecond = text(3 * MINUTE, copy("second note words"));
+        const events = [first, second, copyOfFirst, copyOfSecond];
+
+        // By order alone the first copy goes to the most recent note: swapped.
+        const byOrder = foldVoiceNotes(events);
+        expect(byOrder.words.get(second.seq)).toBe("first note words");
+        expect(byOrder.words.get(first.seq)).toBe("second note words");
+
+        const journal = new Map([
+            [first.seq, "first note words"],
+            [second.seq, "second note words"],
+        ]);
+        const byText = foldVoiceNotes(events, (n) => journal.get(n.seq));
+        expect(byText.words.get(first.seq)).toBe("first note words");
+        expect(byText.words.get(second.seq)).toBe("second note words");
+        expect(byText.hiddenCopies).toEqual(new Set([copyOfFirst.seq, copyOfSecond.seq]));
+        expect(byText.copyNote.get(copyOfFirst.seq)).toBe(first.seq);
+        expect(byText.copyNote.get(copyOfSecond.seq)).toBe(second.seq);
+    });
+
+    it("gives a copy by order only to notes whose words are unknown", () => {
+        const first = note(0);
+        const second = note(MINUTE);
+        const c = text(2 * MINUTE, copy("first note words"));
+        // The second note's words are known and differ: it never takes the paragraph by order.
+        const fold = foldVoiceNotes([first, second, c], (n) => (n.seq === second.seq ? "something else" : undefined));
+        expect(fold.words.get(first.seq)).toBe("first note words");
+        expect(fold.words.has(second.seq)).toBe(false);
+    });
+
+    it("matches a batched copy by text first, then the rest by order", () => {
+        const a = note(0);
+        const failed = note(MINUTE);
+        const b = note(2 * MINUTE);
+        const end = text(3 * MINUTE, copy("note a", "note b"));
+        // A failed note between the two: known words place `a`; `b` takes the rest by order.
+        const known = new Map([[a.seq, "note a"]]);
+        const fold = foldVoiceNotes([a, failed, b, end], (n) => known.get(n.seq));
+        expect(fold.words.get(a.seq)).toBe("note a");
+        expect(fold.words.get(b.seq)).toBe("note b");
+        expect(fold.words.has(failed.seq)).toBe(false);
+    });
+
+    it("takes the most recent note when several have the same words", () => {
+        const older = note(0);
+        const newer = note(MINUTE);
+        const c = text(2 * MINUTE, copy("yes"));
+        const fold = foldVoiceNotes([older, newer, c], () => "yes");
+        expect(fold.words.get(newer.seq)).toBe("yes");
+        expect(fold.words.has(older.seq)).toBe(false);
+    });
+
+    it("leaves a copy alone when no note matches by text and none is unknown", () => {
+        const n = note(0, { expired: true, transcript: "journal words" });
+        const c = text(MINUTE, copy("different words"));
+        expect(foldVoiceNotes([n, c]).hiddenCopies.size).toBe(0);
     });
 });
