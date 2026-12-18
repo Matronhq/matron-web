@@ -14,7 +14,7 @@ Please see LICENSE files in the repository root for full details.
  * switches between siblings when there are several.
  */
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { MatronJournalClient } from "./client";
 import { ChevronLeftIcon, CloseIcon } from "./icons";
@@ -149,7 +149,16 @@ export function SubChatPane({
             cancelled = true;
         };
     }, [client, childId, lastSeq]);
-    const rows = useMemo(() => (events ? transcript(events, client) : []), [events, transcript, client]);
+    // Rebuilt when a voice-note transcript lookup answers too: the rows fold the bridge's copies of
+    // voice notes' words by the journal's words, which fix a pairing made by order alone.
+    const voiceLookupsVersion = useSyncExternalStore(
+        client.voiceNoteLookups.subscribe,
+        client.voiceNoteLookups.version,
+    );
+    const rows = useMemo(
+        () => (events ? transcript(events, client) : []),
+        [events, transcript, client, voiceLookupsVersion],
+    );
 
     // Follows the tail while the reader is at the bottom, like the chat does.
     const scrollRef = useRef<HTMLDivElement>(null);

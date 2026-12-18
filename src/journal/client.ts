@@ -46,6 +46,7 @@ import {
     sortRoutines,
 } from "./routines";
 import { newestOwnMessageSeq } from "./jump-to-message";
+import { VoiceNoteLookups } from "./voice-note-lookups";
 import { othersLinkMessage, parseOwnTrackerUrl, parseTrackerLinkPath, type TrackerLinkPath } from "./link-path";
 import {
     DEFAULT_PIN_LIMIT,
@@ -688,6 +689,10 @@ export class MatronJournalClient {
     private readonly retiredStreamRefs = new Set<string>();
     private readonly mediaUrls = new Map<string, string>();
     private readonly mediaUrlRequests = new Map<string, Promise<string>>();
+    /** The journal's words for voice notes whose bridge copy is not in the timeline. */
+    public readonly voiceNoteLookups = new VoiceNoteLookups((mediaId, waitSeconds) =>
+        this.api ? this.api.mediaTranscript(mediaId, waitSeconds) : Promise.reject(new Error("Not signed in")),
+    );
     // Blob ids the server answered 404 for: reaped, permanently. Never re-requested.
     private readonly expiredMedia = new Set<string>();
     private readonly readHighWater = new Map<string, number>();
@@ -1134,6 +1139,7 @@ export class MatronJournalClient {
         for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
         this.mediaUrls.clear();
         this.expiredMedia.clear();
+        this.voiceNoteLookups.clear();
         this.startIntents = startedSessionIntents();
         this.newVerdictPending.clear();
         // The archived-conversations key is deliberately left in place: it is a per-device
