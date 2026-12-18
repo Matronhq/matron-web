@@ -79,8 +79,9 @@ export type VoiceNoteJournalWords = (note: JournalEvent) => string | undefined;
  * Text first: the bridge copies the journal's words verbatim, so a paragraph goes to the waiting
  * note (at most a day older than the copy) whose known journal words are exactly that paragraph,
  * the most recent if several are. The paragraphs left then go, in order, to the most recent waiting
- * notes whose words are not known yet; a note whose known words matched nothing never takes a
- * paragraph by order. Taking the most recent rather than the oldest keeps a note that never got a
+ * notes whose words are not known yet, within the notes sent between the ones matched to the
+ * paragraphs on either side; a note whose known words matched nothing never takes a paragraph by
+ * order. Taking the most recent rather than the oldest keeps a note that never got a
  * copy from stealing the next note's words. A copy that cannot place every paragraph stays a
  * message of its own.
  *
@@ -118,11 +119,8 @@ export function foldVoiceNotes(
             }
             return undefined;
         });
-        const unplaced = placed.filter((note) => note === undefined).length;
-        const unknown = recent.filter(({ note, known }) => known === undefined && !taken.has(note));
-        if (unknown.length < unplaced) continue;
-        const byOrder = unknown.slice(unknown.length - unplaced).map(({ note }) => note);
-        const notes = placed.map((note) => note ?? byOrder.shift()!);
+        const notes = placeByOrder(recent, placed, taken);
+        if (!notes) continue;
         notes.forEach((note, index) => words.set(note.seq, copied[index]));
         waiting = waiting.filter(({ note }) => !notes.includes(note));
         hiddenCopies.add(event.seq);
@@ -130,4 +128,43 @@ export function foldVoiceNotes(
     }
     if (hiddenCopies.size === 0) return EMPTY_VOICE_NOTE_FOLD;
     return { words, hiddenCopies, copyNote };
+}
+
+/**
+ * Fills the paragraphs `placed` left unmatched by text with waiting notes whose words are not
+ * known, keeping the copy's order: each run of unmatched paragraphs takes the most recent such notes
+ * sent after the note matched to the paragraph before the run and before the note matched to the
+ * paragraph after it. `undefined` when a run cannot be filled.
+ */
+function placeByOrder(
+    recent: readonly { note: JournalEvent; known: string | undefined }[],
+    placed: readonly (JournalEvent | undefined)[],
+    taken: Set<JournalEvent>,
+): JournalEvent[] | undefined {
+    const position = (note: JournalEvent): number => recent.findIndex((entry) => entry.note === note);
+    const notes: JournalEvent[] = [];
+    let start = 0;
+    while (start < placed.length) {
+        const matched = placed[start];
+        if (matched) {
+            notes.push(matched);
+            start += 1;
+            continue;
+        }
+        let end = start;
+        while (end < placed.length && placed[end] === undefined) end += 1;
+        const before = start > 0 ? position(placed[start - 1]!) : -1;
+        const after = end < placed.length ? position(placed[end]!) : recent.length;
+        const candidates = recent
+            .slice(before + 1, Math.max(before + 1, after))
+            .filter(({ note, known }) => known === undefined && !taken.has(note));
+        const count = end - start;
+        if (candidates.length < count) return undefined;
+        for (const { note } of candidates.slice(candidates.length - count)) {
+            taken.add(note);
+            notes.push(note);
+        }
+        start = end;
+    }
+    return notes;
 }

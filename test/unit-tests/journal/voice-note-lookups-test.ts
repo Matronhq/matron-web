@@ -104,7 +104,11 @@ describe("VoiceNoteLookups", () => {
             expect(lookups.get("offline")).toEqual({ state: "none" });
             lookups.request("offline");
             expect(calls).toHaveLength(2);
+            const listener = jest.fn();
+            lookups.subscribe(listener);
             jest.advanceTimersByTime(30_000);
+            // Listeners hear of it, so a mounted row renders again and asks again.
+            expect(listener).toHaveBeenCalledTimes(2);
             expect(lookups.get("offline")).toBeUndefined();
             expect(lookups.get("server-error")).toBeUndefined();
             lookups.request("offline");

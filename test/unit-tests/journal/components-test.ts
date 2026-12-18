@@ -3876,6 +3876,30 @@ describe("EventRow context menu and source sheet", () => {
         expect(writeText).toHaveBeenLastCalledWith("bold and code");
     });
 
+    test("a voice note offers Copy for the words its bubble shows", async () => {
+        const writeText = jest.fn().mockResolvedValue(undefined);
+        Object.assign(navigator, { clipboard: { writeText } });
+        rendered = await renderAppWithEvents([
+            {
+                seq: 6,
+                convo_id: "c1",
+                ts: 1,
+                sender: "user:2",
+                type: "file",
+                payload: { blob_ref: "voice-copy", name: "voice-note.m4a", content_type: "audio/mp4", size: 1000 },
+            },
+            textEvent(7, "[Voice note transcription]: please check the totals"),
+        ]);
+        await openRowMenu(rendered.container, 6);
+        expect(
+            [...rendered.container.querySelectorAll('.mj_EventRowMenu [role="menuitem"]')].map(
+                (node) => node.textContent,
+            ),
+        ).toEqual(["Copy", "View source"]);
+        await clickMenuItem(rendered.container, "Copy");
+        expect(writeText).toHaveBeenLastCalledWith("please check the totals");
+    });
+
     test("a non-text event hides Copy, keeps View source", async () => {
         rendered = await renderAppWithEvents([
             { seq: 6, convo_id: "c1", ts: 1, sender: "agent", type: "diff", payload: {} },

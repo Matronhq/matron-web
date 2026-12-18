@@ -6850,6 +6850,28 @@ function Timeline({
                             </button>
                         </>
                     )}
+                    {(() => {
+                        // A voice note's words replace the bridge's copy of them (foldVoiceNotes),
+                        // so the note offers Copy for the words its bubble shows.
+                        const target = menu.state.target;
+                        if (!isVoiceNote(target)) return null;
+                        const words = voiceNotes.words.get(target.seq) ?? voiceNoteJournalWords(voiceLookups)(target);
+                        if (!words) return null;
+                        return (
+                            <button
+                                className="mj_ConversationMenu_item"
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                    void copyText(words);
+                                    menu.close();
+                                }}
+                            >
+                                <ClipboardIcon aria-hidden />
+                                <span>Copy</span>
+                            </button>
+                        );
+                    })()}
                     <button
                         className="mj_ConversationMenu_item"
                         type="button"

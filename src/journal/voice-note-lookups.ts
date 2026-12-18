@@ -109,13 +109,15 @@ export class VoiceNoteLookups {
             } catch (error) {
                 if (generation !== this.generation) return;
                 // A 404 is a journal without the route (or the blob gone): settled. Anything else
-                // got no answer, so it is forgotten after a while and a later render asks again.
+                // got no answer, so it is forgotten after a while, and listeners are told so the
+                // note's row renders again and asks again.
                 if (!isNotFound(error)) {
                     this.set(blobRef, NONE);
                     this.inFlight -= 1;
                     setTimeout(() => {
                         if (generation === this.generation && this.results.get(blobRef) === NONE) {
                             this.results.delete(blobRef);
+                            this.notify();
                         }
                     }, this.options.retryAfterMs);
                     this.pump();

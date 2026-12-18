@@ -202,6 +202,28 @@ describe("foldVoiceNotes", () => {
         expect(fold.words.has(failed.seq)).toBe(false);
     });
 
+    it("keeps the copy's order when filling the rest by order", () => {
+        const a = note(0);
+        const b = note(MINUTE);
+        const failed = note(2 * MINUTE);
+        const end = text(3 * MINUTE, copy("note a", "note b"));
+        // `b` matches by text; the paragraph before it goes to a note sent before `b`, not to the
+        // newer failed note.
+        const known = new Map([[b.seq, "note b"]]);
+        const fold = foldVoiceNotes([a, b, failed, end], (n) => known.get(n.seq));
+        expect(fold.words.get(a.seq)).toBe("note a");
+        expect(fold.words.get(b.seq)).toBe("note b");
+        expect(fold.words.has(failed.seq)).toBe(false);
+    });
+
+    it("leaves a copy alone when a paragraph has no unknown note on its side of a matched one", () => {
+        const b = note(0);
+        const failed = note(MINUTE);
+        const end = text(2 * MINUTE, copy("note a", "note b"));
+        const known = new Map([[b.seq, "note b"]]);
+        expect(foldVoiceNotes([b, failed, end], (n) => known.get(n.seq)).hiddenCopies.size).toBe(0);
+    });
+
     it("takes the most recent note when several have the same words", () => {
         const older = note(0);
         const newer = note(MINUTE);
