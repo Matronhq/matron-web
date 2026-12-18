@@ -78,7 +78,7 @@ export type VoiceNoteJournalWords = (note: JournalEvent) => string | undefined;
  *
  * Text first: the bridge copies the journal's words verbatim, so a paragraph goes to the waiting
  * note (at most a day older than the copy) whose known journal words are exactly that paragraph,
- * the most recent if several are. The paragraphs left then go, in order, to the most recent waiting
+ * the most recent if several are, sent before the note matched to the next paragraph. The paragraphs left then go, in order, to the most recent waiting
  * notes whose words are not known yet, within the notes sent between the ones matched to the
  * paragraphs on either side; a note whose known words matched nothing never takes a paragraph by
  * order. Taking the most recent rather than the oldest keeps a note that never got a
@@ -109,16 +109,21 @@ export function foldVoiceNotes(
         if (!copied) continue;
         const recent = waiting.filter(({ note }) => event.ts - note.ts <= VOICE_NOTE_MAX_COPY_DELAY_MS);
         const taken = new Set<JournalEvent>();
-        const placed: (JournalEvent | undefined)[] = copied.map((paragraph) => {
-            for (let index = recent.length - 1; index >= 0; index -= 1) {
+        // Last paragraph first, each matched below the note the paragraph after it took, so the
+        // matches keep the order the notes were sent in even when several have the same words.
+        const placed: (JournalEvent | undefined)[] = new Array(copied.length).fill(undefined);
+        let bound = recent.length;
+        for (let paragraph = copied.length - 1; paragraph >= 0; paragraph -= 1) {
+            for (let index = bound - 1; index >= 0; index -= 1) {
                 const { note, known } = recent[index];
-                if (known === paragraph && !taken.has(note)) {
+                if (known === copied[paragraph]) {
                     taken.add(note);
-                    return note;
+                    placed[paragraph] = note;
+                    bound = index;
+                    break;
                 }
             }
-            return undefined;
-        });
+        }
         const notes = placeByOrder(recent, placed, taken);
         if (!notes) continue;
         notes.forEach((note, index) => words.set(note.seq, copied[index]));

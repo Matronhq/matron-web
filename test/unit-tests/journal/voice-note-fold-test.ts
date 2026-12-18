@@ -224,6 +224,23 @@ describe("foldVoiceNotes", () => {
         expect(foldVoiceNotes([b, failed, end], (n) => known.get(n.seq)).hiddenCopies.size).toBe(0);
     });
 
+    it("keeps repeated words in sending order around a note whose words are unknown", () => {
+        const first = note(0);
+        const middle = note(MINUTE);
+        const last = note(2 * MINUTE);
+        const end = text(3 * MINUTE, copy("yes", "middle words", "yes"));
+        const known = new Map([
+            [first.seq, "yes"],
+            [last.seq, "yes"],
+        ]);
+        const fold = foldVoiceNotes([first, middle, last, end], (n) => known.get(n.seq));
+        expect(fold.hiddenCopies.has(end.seq)).toBe(true);
+        expect(fold.words.get(first.seq)).toBe("yes");
+        expect(fold.words.get(middle.seq)).toBe("middle words");
+        expect(fold.words.get(last.seq)).toBe("yes");
+        expect(fold.copyNote.get(end.seq)).toBe(first.seq);
+    });
+
     it("takes the most recent note when several have the same words", () => {
         const older = note(0);
         const newer = note(MINUTE);
