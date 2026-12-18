@@ -78,7 +78,8 @@ export type VoiceNoteJournalWords = (note: JournalEvent) => string | undefined;
  *
  * Text first: the bridge copies the journal's words verbatim, so a paragraph goes to the waiting
  * note (at most a day older than the copy) whose known journal words are exactly that paragraph,
- * the most recent if several are, sent before the note matched to the next paragraph. The paragraphs left then go, in order, to the most recent waiting
+ * the most recent if several are (an earlier one when that leaves no room for the rest), sent
+ * before the note matched to the next paragraph. The paragraphs left then go, in order, to the most recent waiting
  * notes whose words are not known yet, within the notes sent between the ones matched to the
  * paragraphs on either side; a note whose known words matched nothing never takes a paragraph by
  * order. Taking the most recent rather than the oldest keeps a note that never got a
@@ -96,7 +97,7 @@ export function foldVoiceNotes(
     const hiddenCopies = new Set<number>();
     const copyNote = new Map<number, number>();
     // Voice notes not yet paired with a copy, oldest first, with their known journal words.
-    let waiting: { note: JournalEvent; known: string | undefined }[] = [];
+    let waiting: WaitingNote[] = [];
     for (const event of events) {
         if (isVoiceNote(event)) {
             waiting.push({ note: event, known: journalWords(event)?.trim() || undefined });
@@ -108,23 +109,7 @@ export function foldVoiceNotes(
         const copied = copiedVoiceNoteWords(body);
         if (!copied) continue;
         const recent = waiting.filter(({ note }) => event.ts - note.ts <= VOICE_NOTE_MAX_COPY_DELAY_MS);
-        const taken = new Set<JournalEvent>();
-        // Last paragraph first, each matched below the note the paragraph after it took, so the
-        // matches keep the order the notes were sent in even when several have the same words.
-        const placed: (JournalEvent | undefined)[] = new Array(copied.length).fill(undefined);
-        let bound = recent.length;
-        for (let paragraph = copied.length - 1; paragraph >= 0; paragraph -= 1) {
-            for (let index = bound - 1; index >= 0; index -= 1) {
-                const { note, known } = recent[index];
-                if (known === copied[paragraph]) {
-                    taken.add(note);
-                    placed[paragraph] = note;
-                    bound = index;
-                    break;
-                }
-            }
-        }
-        const notes = placeByOrder(recent, placed, taken);
+        const notes = placeCopy(recent, copied);
         if (!notes) continue;
         notes.forEach((note, index) => words.set(note.seq, copied[index]));
         waiting = waiting.filter(({ note }) => !notes.includes(note));
@@ -135,6 +120,41 @@ export function foldVoiceNotes(
     return { words, hiddenCopies, copyNote };
 }
 
+type WaitingNote = { note: JournalEvent; known: string | undefined };
+
+/** How many ways of matching a copy's paragraphs by text are tried before it is left alone. */
+const MAX_TEXT_MATCH_TRIES = 64;
+
+/**
+ * The note for each paragraph of a copy, or `undefined` when they cannot all be placed. Text
+ * matches go from the last paragraph back, each to the most recent note with exactly those words
+ * sent before the note the next paragraph matched, so the matches keep the order the notes were
+ * sent in even when several have the same words. When the remaining paragraphs then cannot be
+ * placed by order (placeByOrder), earlier notes with the same words are tried in turn.
+ */
+function placeCopy(recent: readonly WaitingNote[], copied: readonly string[]): JournalEvent[] | undefined {
+    const placed: (JournalEvent | undefined)[] = new Array(copied.length).fill(undefined);
+    let tries = 0;
+    const match = (paragraph: number, bound: number): JournalEvent[] | undefined => {
+        if (paragraph < 0) {
+            tries += 1;
+            const taken = new Set(placed.filter((note): note is JournalEvent => note !== undefined));
+            return placeByOrder(recent, placed, taken);
+        }
+        let matched = false;
+        for (let index = bound - 1; index >= 0 && tries < MAX_TEXT_MATCH_TRIES; index -= 1) {
+            if (recent[index].known !== copied[paragraph]) continue;
+            matched = true;
+            placed[paragraph] = recent[index].note;
+            const notes = match(paragraph - 1, index);
+            if (notes) return notes;
+        }
+        placed[paragraph] = undefined;
+        return matched ? undefined : match(paragraph - 1, bound);
+    };
+    return match(copied.length - 1, recent.length);
+}
+
 /**
  * Fills the paragraphs `placed` left unmatched by text with waiting notes whose words are not
  * known, keeping the copy's order: each run of unmatched paragraphs takes the most recent such notes
@@ -142,7 +162,7 @@ export function foldVoiceNotes(
  * paragraph after it. `undefined` when a run cannot be filled.
  */
 function placeByOrder(
-    recent: readonly { note: JournalEvent; known: string | undefined }[],
+    recent: readonly WaitingNote[],
     placed: readonly (JournalEvent | undefined)[],
     taken: Set<JournalEvent>,
 ): JournalEvent[] | undefined {

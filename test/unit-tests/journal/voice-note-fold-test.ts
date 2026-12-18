@@ -241,6 +241,21 @@ describe("foldVoiceNotes", () => {
         expect(fold.copyNote.get(end.seq)).toBe(first.seq);
     });
 
+    it("tries an earlier note with the same words when the most recent leaves no room", () => {
+        const first = note(0);
+        const middle = note(MINUTE);
+        const last = note(2 * MINUTE);
+        const end = text(3 * MINUTE, copy("yes", "middle words"));
+        const known = new Map([
+            [first.seq, "yes"],
+            [last.seq, "yes"],
+        ]);
+        const fold = foldVoiceNotes([first, middle, last, end], (n) => known.get(n.seq));
+        expect(fold.words.get(first.seq)).toBe("yes");
+        expect(fold.words.get(middle.seq)).toBe("middle words");
+        expect(fold.words.has(last.seq)).toBe(false);
+    });
+
     it("takes the most recent note when several have the same words", () => {
         const older = note(0);
         const newer = note(MINUTE);
