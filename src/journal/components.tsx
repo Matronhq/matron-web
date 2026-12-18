@@ -100,6 +100,7 @@ import {
 } from "./deferred-ui";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
+import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
 import { GoToNumberDialog, NumberSearchResult, useGoToNumberShortcut } from "./goto-number";
 import { renderSnippet } from "./snippet";
 
@@ -4755,12 +4756,15 @@ function InlineAudio({
     client,
     mediaId,
     filename,
+    title,
     contentType,
     size,
 }: {
     client: MatronJournalClient;
     mediaId: string;
     filename?: string;
+    /** What the chip and player say instead of the file name ("Voice note"). */
+    title?: string;
     contentType?: string;
     size?: number;
 }): React.ReactElement {
@@ -4786,7 +4790,7 @@ function InlineAudio({
         observer.observe(holder);
         return () => observer.disconnect();
     }, [autoload, inView]);
-    const name = filename || "audio";
+    const name = title || filename || "audio";
     const sizeLabel = formatBytes(size);
     if (!clicked && !(autoload && inView)) {
         return (
@@ -4802,6 +4806,7 @@ function InlineAudio({
             client={client}
             mediaId={mediaId}
             filename={filename}
+            title={title}
             contentType={contentType}
             sizeLabel={sizeLabel}
             autoPlay={clicked}
@@ -4813,6 +4818,7 @@ function InlineAudioPlayer({
     client,
     mediaId,
     filename,
+    title,
     contentType,
     sizeLabel,
     autoPlay,
@@ -4820,6 +4826,7 @@ function InlineAudioPlayer({
     client: MatronJournalClient;
     mediaId: string;
     filename?: string;
+    title?: string;
     contentType?: string;
     sizeLabel?: string;
     autoPlay: boolean;
@@ -4841,8 +4848,8 @@ function InlineAudioPlayer({
         const played = audioRef.current?.play();
         played?.catch(() => undefined);
     }, [autoPlay, url]);
-    if (expired) return <ExpiredFile filename={filename} contentType={contentType} />;
-    const name = filename || "audio";
+    if (expired) return <ExpiredFile filename={title || filename} contentType={contentType} />;
+    const name = title || filename || "audio";
     if (error) {
         // A transient failure (a 404 is `expired` above): keep the row and offer another try.
         return (
@@ -4898,10 +4905,13 @@ function AuthenticatedMedia({
     dims,
     contentType,
     size,
+    title,
 }: {
     client: MatronJournalClient;
     mediaId: string;
     image: boolean;
+    /** What an audio chip says instead of the file name. */
+    title?: string;
     filename?: string;
     caption?: string;
     dims?: MediaDims;
@@ -4937,7 +4947,7 @@ function AuthenticatedMedia({
         return image ? (
             <ExpiredImage caption={caption} />
         ) : (
-            <ExpiredFile filename={filename} contentType={contentType} />
+            <ExpiredFile filename={title || filename} contentType={contentType} />
         );
     }
     if (error) return <div className="mj_Error">{error}</div>;
@@ -4988,7 +4998,14 @@ function AuthenticatedMedia({
     }
     if (mediaRenderKind(false, contentType, filename) === "audio") {
         return (
-            <InlineAudio client={client} mediaId={mediaId} filename={filename} contentType={contentType} size={size} />
+            <InlineAudio
+                client={client}
+                mediaId={mediaId}
+                filename={filename}
+                title={title}
+                contentType={contentType}
+                size={size}
+            />
         );
     }
     const sizeLabel = formatBytes(size);
@@ -5348,10 +5365,13 @@ function isFoldedTranscriptEvent(
         legacyQueuePromptSeqs: ReadonlySet<number>;
         permissionRequestSeqs: ReadonlySet<number>;
         itemCards: { hidden: ReadonlySet<number> };
+        /** The bridge's copies of voice notes' words, shown in the notes' own bubbles. */
+        voiceNotes: VoiceNoteFold;
     },
 ): boolean {
     return (
         TRANSCRIPT_HIDDEN_TYPES.has(event.type) ||
+        folds.voiceNotes.hiddenCopies.has(event.seq) ||
         isUnrenderableNoticeEvent(event) ||
         isQueuedReleaseReply(event, folds.queuedReleasePromptSeqs, folds.legacyQueuePromptSeqs) ||
         isSuppressedTrackerEvent(event) ||
@@ -5366,6 +5386,45 @@ export function isPermissionDecisionReply(event: JournalEvent, permissionRequest
     return permissionRequestSeqs.has(targetSeq);
 }
 
+// How long after sending a note it reads "Transcribing…" while the app is still asking the journal
+// for its words. An older note waits for the answer silently: its words are almost always there.
+const FRESH_VOICE_NOTE_MS = 10 * 60 * 1000;
+
+/**
+ * A voice note's words, under its player: the bridge's copy when it is in the timeline, else the
+ * words the note carries (the journal keeps them once the audio is deleted), else what the journal
+ * says when asked. Marked off by a bar on its leading edge so it reads apart from a typed caption.
+ */
+function VoiceNoteWords({
+    client,
+    event,
+    copied,
+}: {
+    client: MatronJournalClient;
+    event: JournalEvent;
+    copied?: string;
+}): React.ReactElement | null {
+    const lookups = client.voiceNoteLookups;
+    const blobRef = asString(event.payload.blob_ref);
+    const known = copied ?? voiceNotePayloadTranscript(event);
+    const ask = !known && blobRef !== "" && event.payload.expired !== true;
+    const lookup = useSyncExternalStore(lookups.subscribe, () => (ask ? lookups.get(blobRef) : undefined));
+    useEffect(() => {
+        if (ask) lookups.request(blobRef);
+    }, [ask, blobRef, lookups]);
+    const words = known ?? (lookup?.state === "words" ? lookup.words : undefined);
+    if (words) {
+        return (
+            <div className="mj_VoiceNoteTranscript" data-testid="voice-note-transcript">
+                {words}
+            </div>
+        );
+    }
+    const transcribing =
+        lookup?.state === "transcribing" || (lookup?.state === "asking" && Date.now() - event.ts < FRESH_VOICE_NOTE_MS);
+    return transcribing ? <div className="mj_VoiceNoteTranscribing">Transcribing…</div> : null;
+}
+
 export function EventContent({
     client,
     event,
@@ -5376,6 +5435,7 @@ export function EventContent({
     itemCards = EMPTY_ITEM_CARD_FOLD,
     isReadOnly = false,
     resolvedAction,
+    voiceNoteWords,
 }: {
     client: MatronJournalClient;
     event: JournalEvent;
@@ -5387,6 +5447,8 @@ export function EventContent({
     itemCards?: ItemCardFold;
     isReadOnly?: boolean;
     resolvedAction?: (itemId: string) => ReleasedAction | undefined;
+    /** A voice note's words from the bridge's copy of them (foldVoiceNotes). */
+    voiceNoteWords?: string;
 }): React.ReactElement | null {
     const answer = answeredPromptReplies.get(`${event.convo_id}:${event.seq}`);
     switch (event.type) {
@@ -5575,11 +5637,12 @@ export function EventContent({
         case "file": {
             const mediaId = asString(event.payload.blob_ref);
             const expired = event.payload.expired === true;
+            const voiceNote = isVoiceNote(event);
             return (
                 <div>
                     {expired ? (
                         <ExpiredFile
-                            filename={mediaFileName(event.payload) || undefined}
+                            filename={voiceNote ? "Voice note" : mediaFileName(event.payload) || undefined}
                             contentType={asString(event.payload.content_type) || undefined}
                         />
                     ) : mediaId ? (
@@ -5587,6 +5650,7 @@ export function EventContent({
                             client={client}
                             mediaId={mediaId}
                             image={false}
+                            title={voiceNote ? "Voice note" : undefined}
                             filename={mediaFileName(event.payload) || "attachment"}
                             contentType={asString(event.payload.content_type) || undefined}
                             size={
@@ -5603,6 +5667,8 @@ export function EventContent({
                             )}
                         </>
                     )}
+                    {/* A voice note's words sit under its player, above anything typed with it. */}
+                    {voiceNote && <VoiceNoteWords client={client} event={event} copied={voiceNoteWords} />}
                     {asString(event.payload.caption) && (
                         <div className="mj_FileCaption">{asString(event.payload.caption)}</div>
                     )}
@@ -5633,6 +5699,7 @@ function EventRow({
     lastInSection = true,
     inRoom = false,
     rowHandlers,
+    voiceNoteWords,
 }: {
     client: MatronJournalClient;
     event: JournalEvent;
@@ -5648,6 +5715,7 @@ function EventRow({
     /** The conversation has another person in it: headers say which side wrote each message. */
     inRoom?: boolean;
     rowHandlers: RowContextMenu<JournalEvent>["rowHandlers"];
+    voiceNoteWords?: string;
 }): React.ReactElement {
     // A bridge notice row is its own one-line row: no sender header, no grouping, never an own bubble.
     const noticeRow = isSystemNoticeEvent(event);
@@ -5711,6 +5779,7 @@ function EventRow({
                             itemCards={itemCards}
                             isReadOnly={isReadOnly}
                             resolvedAction={resolvedAction}
+                            voiceNoteWords={voiceNoteWords}
                         />
                     </div>
                 </div>
@@ -6152,6 +6221,8 @@ function Timeline({
     }, [state.events]);
     // One card per tracker item, at its latest card marker, in its latest state (foldItemCards).
     const itemCards = useMemo(() => foldItemCards(state.events), [state.events]);
+    // A voice note's words show in its own bubble; the bridge's copy of them is not drawn on its own.
+    const voiceNotes = useMemo(() => foldVoiceNotes(state.events), [state.events]);
     const visibleEvents = useMemo(
         () =>
             state.events.filter(
@@ -6161,9 +6232,10 @@ function Timeline({
                         legacyQueuePromptSeqs,
                         permissionRequestSeqs,
                         itemCards,
+                        voiceNotes,
                     }),
             ),
-        [state.events, queuedReleasePromptSeqs, legacyQueuePromptSeqs, permissionRequestSeqs, itemCards],
+        [state.events, queuedReleasePromptSeqs, legacyQueuePromptSeqs, permissionRequestSeqs, itemCards, voiceNotes],
     );
     // Side labels (ours / theirs) only make sense once another person has written into the room;
     // two of the user's own agents keep their box names. Computed once per event list, not per row.
@@ -6602,6 +6674,7 @@ function Timeline({
                                     lastInSection={row.lastInSection}
                                     inRoom={roomWithPerson}
                                     rowHandlers={menu.rowHandlers}
+                                    voiceNoteWords={voiceNotes.words.get(row.event.seq)}
                                 />
                             );
                         }
@@ -7761,6 +7834,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
         }
     }
     const itemCards = foldItemCards(events);
+    const voiceNotes = foldVoiceNotes(events);
     const agentChatResolutions = readAgentChatResolutions(events);
     const coordinatorDecisions = readCoordinatorDecisions(events);
     const resolvedAction = (itemId: string): ReleasedAction | undefined => releasedActions.get(itemId);
@@ -7772,6 +7846,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
                     legacyQueuePromptSeqs,
                     permissionRequestSeqs,
                     itemCards,
+                    voiceNotes,
                 }),
         )
         .map((event) => ({
@@ -7787,6 +7862,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
                     itemCards={itemCards}
                     isReadOnly
                     resolvedAction={resolvedAction}
+                    voiceNoteWords={voiceNotes.words.get(event.seq)}
                 />
             ),
         }));
