@@ -98,6 +98,8 @@ import {
     ForgotPasswordForm,
     ResetPasswordPage,
 } from "./deferred-ui";
+import { JumpToBottom } from "./jump-to-bottom";
+import { newReplyCount, replyBaseline, type ReplyBaseline } from "./stay-reading";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
 import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
@@ -6421,10 +6423,29 @@ function Timeline({
 
     // A send goes to the bottom. Only a new send: on mount the timeline opens at the bottom anyway,
     // or at the remembered place.
+    // A send from further up keeps the reader's place instead (see stay-reading.ts).
     const seenSendTick = useRef(state.sendTick);
+    const followingTail = useRef(isFollowingTail);
+    followingTail.current = isFollowingTail;
+    // Set by a send from a scrolled-up place; cleared on reaching the bottom or changing chat.
+    const [staySent, setStaySent] = useState<{ baseline: ReplyBaseline } | null>(null);
+    const replyKeys = useMemo(
+        () => state.events.filter((e) => e.type === "text" && !e.sender.startsWith("user:")).map((e) => e.seq),
+        [state.events],
+    );
+    const replyKeysRef = useRef(replyKeys);
+    replyKeysRef.current = replyKeys;
+    useEffect(() => {
+        if (isFollowingTail) setStaySent(null);
+    }, [isFollowingTail]);
+    useEffect(() => setStaySent(null), [state.selectedConversationId]);
     useEffect(() => {
         if (seenSendTick.current === state.sendTick) return;
         seenSendTick.current = state.sendTick;
+        if (!followingTail.current) {
+            setStaySent({ baseline: replyBaseline(replyKeysRef.current) });
+            return;
+        }
         cancelPendingScrollFrame();
         historyScrollAnchor.current = undefined;
         historyScrollRestored.current = false;
@@ -6799,17 +6820,14 @@ function Timeline({
                 </button>
             )}
             {!isFollowingTail && (
-                <button
-                    className="mj_JumpToBottom"
-                    aria-label="Jump to bottom"
+                <JumpToBottom
+                    sentReplies={staySent ? newReplyCount(replyKeys, staySent.baseline) : undefined}
                     onClick={() => {
                         pendingPlace.current = undefined;
                         setFollow(true);
                         scrollToBottom();
                     }}
-                >
-                    ↓
-                </button>
+                />
             )}
             {menu.state && (
                 <div

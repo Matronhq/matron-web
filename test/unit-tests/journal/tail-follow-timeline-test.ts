@@ -148,17 +148,21 @@ describe("timeline tail following", () => {
         expect(rendered.container.querySelector(".mj_JumpToBottom")).not.toBeNull();
     });
 
-    it("a sendTick bump cancels a pending stale frame and forces follow", async () => {
+    const textEvent = (seq: number, sender: string, text: string): JournalEvent => ({
+        seq,
+        convo_id: "c1",
+        ts: seq,
+        sender,
+        type: "text",
+        payload: { text },
+    });
+
+    it("a sendTick bump at the bottom cancels a pending stale frame and follows", async () => {
         const client = signedInClient();
         rendered = await renderClient(client);
         const panel = rendered.container.querySelector<HTMLDivElement>(".mj_ChatView_messagePanel")!;
-        setScrollMetrics(panel, 0);
+        setScrollMetrics(panel, 900);
 
-        panel.dispatchEvent(new Event("scroll"));
-        await flushFrames();
-        expect(rendered.container.querySelector(".mj_JumpToBottom")).not.toBeNull();
-
-        panel.scrollTop = 0;
         panel.dispatchEvent(new Event("scroll"));
         expect(callbacks.size).toBe(1);
         await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
@@ -169,7 +173,76 @@ describe("timeline tail following", () => {
         expect(rendered.container.querySelector(".mj_JumpToBottom")).toBeNull();
     });
 
-    it("keeps following after own-send while an older-history page is pending", async () => {
+    it("a sendTick bump from a scrolled-up place stays put and shows the sent pill", async () => {
+        const client = signedInClient();
+        rendered = await renderClient(client);
+        const panel = rendered.container.querySelector<HTMLDivElement>(".mj_ChatView_messagePanel")!;
+        setScrollMetrics(panel, 0);
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).toBeNull();
+
+        await act(async () =>
+            patchClient(client, {
+                sendTick: client.getSnapshot().sendTick + 1,
+                events: [textEvent(1, "agent:test", "earlier"), textEvent(2, "user:tester", "a question")],
+            }),
+        );
+        await flushFrames();
+
+        expect(panel.scrollTop).toBe(0);
+        const pill = (): HTMLButtonElement | null =>
+            rendered!.container.querySelector<HTMLButtonElement>(".mj_JumpToBottom_pill");
+        expect(pill()?.textContent).toBe("Sent ✓ · Jump to latest ↓");
+        expect(pill()?.getAttribute("aria-label")).toBe("Jump to latest");
+        expect(rendered.container.querySelector("[role='status']")?.textContent).toBe("Sent.");
+        expect(rendered.container.querySelectorAll(".mj_JumpToBottom")).toHaveLength(1);
+
+        // Replies are counted; the reader's own messages are not.
+        await act(async () =>
+            patchClient(client, {
+                events: [
+                    textEvent(1, "agent:test", "earlier"),
+                    textEvent(2, "user:tester", "a question"),
+                    textEvent(3, "agent:test", "an answer"),
+                    textEvent(4, "user:tester", "a follow-up"),
+                ],
+            }),
+        );
+        expect(panel.scrollTop).toBe(0);
+        expect(pill()?.textContent).toBe("Sent ✓ · 1 new reply · Jump to latest ↓");
+        expect(pill()?.getAttribute("aria-label")).toBe("Jump to latest, 1 new reply");
+        expect(rendered.container.querySelector("[role='status']")?.textContent).toBe("Sent. 1 new reply.");
+
+        await act(async () => pill()?.click());
+        expect(panel.scrollTop).toBe(1000);
+        expect(rendered.container.querySelector(".mj_JumpToBottom")).toBeNull();
+    });
+
+    it("clears the sent pill when the reader scrolls to the bottom by hand", async () => {
+        const client = signedInClient();
+        rendered = await renderClient(client);
+        const panel = rendered.container.querySelector<HTMLDivElement>(".mj_ChatView_messagePanel")!;
+        setScrollMetrics(panel, 0);
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
+
+        panel.scrollTop = 900;
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        expect(rendered.container.querySelector(".mj_JumpToBottom")).toBeNull();
+
+        // Scrolling up again brings back the plain button, not the pill.
+        panel.scrollTop = 0;
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        expect(rendered.container.querySelector(".mj_JumpToBottom")).not.toBeNull();
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).toBeNull();
+    });
+
+    it("keeps the place after own-send from further up while an older-history page is pending", async () => {
         const client = signedInClient();
         let resolveHistory!: () => void;
         const historyPage = new Promise<void>((resolve) => (resolveHistory = resolve));
@@ -195,15 +268,15 @@ describe("timeline tail following", () => {
 
         await act(async () => rendered?.container.querySelector<HTMLButtonElement>(".mj_LoadHistory")?.click());
         await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
-        expect(panel.scrollTop).toBe(1000);
+        expect(panel.scrollTop).toBe(100);
 
         await act(async () => {
             resolveHistory();
             await historyPage;
         });
 
-        expect(panel.scrollTop).toBe(1000);
-        expect(rendered.container.querySelector(".mj_JumpToBottom")).toBeNull();
+        expect(panel.scrollTop).toBe(100);
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
     });
 
     it("a conversation switch forces follow and a pre-switch frame cannot flip it off", async () => {
