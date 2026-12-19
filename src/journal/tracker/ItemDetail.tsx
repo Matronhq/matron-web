@@ -62,6 +62,8 @@ import {
     spawnConsentRequestId,
     statusRowText,
     plural,
+    recommendedAction,
+    recommendedReason,
 } from "./format";
 import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
@@ -197,6 +199,9 @@ function CommentActions({
     }
     const inert = disabled || readOnly;
     const gated = actions.filter((label) => needsApprovalKey(item, label, comment));
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = readOnly || comment.chosen_action ? null : recommendedAction(comment, actions);
+    const reason = recommended ? recommendedReason(comment, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions" role="group" aria-label="Quick replies">
@@ -207,7 +212,7 @@ function CommentActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={chosen}
                             disabled={inert || keyed}
                             title={keyed ? APPROVE_ON_DEVICE : undefined}
@@ -218,6 +223,7 @@ function CommentActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 && !readOnly ? (
                 <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
             ) : null}
@@ -238,7 +244,7 @@ function ItemActions({
     disabled,
     onTap,
 }: {
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: Pick<TrackerItem, "step_up" | "consent" | "recommended_action" | "recommended_reason" | "multi_select">;
     actions: string[];
     chosen: string | null;
     disabled: boolean;
@@ -248,6 +254,9 @@ function ItemActions({
     // A button that needs the approval key cannot be answered from this app: it stays visible, so
     // the user sees what is asked, but only the iPhone and Mac apps can sign the tap.
     const gated = actions.filter((label) => needsApprovalKey(item, label));
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = chosen ? null : recommendedAction(item, actions);
+    const reason = recommended ? recommendedReason(item, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions mj_TrackerItemActions" role="group" aria-label="Quick replies">
@@ -258,7 +267,7 @@ function ItemActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={isChosen}
                             disabled={disabled || keyed}
                             title={keyed ? APPROVE_ON_DEVICE : undefined}
@@ -269,6 +278,7 @@ function ItemActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 ? (
                 <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
             ) : null}
