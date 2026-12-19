@@ -59,7 +59,9 @@ export function repliesSince(events: readonly JournalEvent[], point: SendPoint):
             event.seq > point.afterSeq &&
             event.type === "text" &&
             !event.sender.startsWith("user:") &&
-            !isVoiceNoteCopy(event)
+            !isVoiceNoteCopy(event) &&
+            // A bridge notice (a "queued" line, a room relay) is not a reply.
+            event.payload.notice == null
         ) {
             count += 1;
         }

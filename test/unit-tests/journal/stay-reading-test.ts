@@ -44,6 +44,15 @@ describe("stay where you are reading after sending", () => {
         expect(repliesSince([copy, text(12, "agent:a")], point)).toBe(1);
     });
 
+    it("does not count a bridge notice as a reply", () => {
+        const point = sendPoint([text(10, "agent:a")], 1);
+        const notice = {
+            ...text(11, "agent:a"),
+            payload: { body: "queued", notice: { kind: "queued", summary: "Queued" } },
+        };
+        expect(repliesSince([notice, text(12, "agent:a")], point)).toBe(1);
+    });
+
     it("sees a send fail only when a message or a tray file newly fails", () => {
         const failed: PendingMessage = { localId: "a", convoId: "c1", body: "", createdAt: 1, attachState: "error" };
         const sending: PendingMessage = { ...failed, attachState: "sending" };
