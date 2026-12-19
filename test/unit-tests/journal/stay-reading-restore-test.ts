@@ -183,7 +183,7 @@ describe("stay where you are reading: going back to a conversation", () => {
 
         expect(panel().scrollTop).toBeLessThan(panel().scrollHeight - VIEWPORT);
         expect(container.querySelector(".mj_JumpToBottom")).not.toBeNull();
-        await patch({ sendTick: client.getSnapshot().sendTick + 1 });
+        await patch({ sendTick: client.getSnapshot().sendTick + 1, sendAfterSeq: 30 });
         expect(container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
     });
 });

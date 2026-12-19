@@ -99,7 +99,7 @@ import {
     ResetPasswordPage,
 } from "./deferred-ui";
 import { JumpToBottom } from "./jump-to-bottom";
-import { newlyFailed, repliesSince, sendPoint, sentAnnouncement, type SendPoint } from "./stay-reading";
+import { failedSends, newlyFailed, repliesSince, sentAnnouncement, type SendPoint } from "./stay-reading";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
 import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
@@ -2762,6 +2762,7 @@ const CONVERSATION_LIST_IGNORED_STATE = new Set<keyof ClientState>([
     "loadingHistory",
     "hasOlderHistory",
     "sendTick",
+    "sendAfterSeq",
     "dragActive",
     "subChatPane",
     // The Routines sheet reads its own state from the client; the list never does.
@@ -6436,11 +6437,16 @@ function Timeline({
         if (isFollowingTail) setStaySent(null);
     }, [isFollowingTail]);
     useEffect(() => setStaySent(null), [state.selectedConversationId]);
-    const lastPending = useRef(state.pendingMessages);
+    // A send that fails takes the pill away: a pending message, or a file of a tray send, newly failed.
+    const failed = useMemo(
+        () => failedSends(state.pendingMessages, state.composerAttachments[state.selectedConversationId ?? ""]),
+        [state.pendingMessages, state.composerAttachments, state.selectedConversationId],
+    );
+    const lastFailed = useRef(failed);
     useEffect(() => {
-        if (newlyFailed(lastPending.current, state.pendingMessages)) setStaySent(null);
-        lastPending.current = state.pendingMessages;
-    }, [state.pendingMessages]);
+        if (newlyFailed(lastFailed.current, failed)) setStaySent(null);
+        lastFailed.current = failed;
+    }, [failed]);
     // With nothing to scroll the reader is at the bottom, whatever the last scroll said: a window
     // grown taller, or rows gone, leaves no scroll event behind. Not while a conversation is still
     // opening: its rows not here yet, or its remembered place not yet put back.
@@ -6468,7 +6474,7 @@ function Timeline({
         // Read the place now: the scroll handler's follow state lags a frame behind the reader.
         const node = scrollRef.current;
         if (node && !isNearBottom(node.scrollTop, node.scrollHeight, node.clientHeight)) {
-            setStaySent(sendPoint(latestState.current.events, state.sendTick));
+            setStaySent({ afterSeq: state.sendAfterSeq, tick: state.sendTick });
             return;
         }
         cancelPendingScrollFrame();
@@ -6477,7 +6483,7 @@ function Timeline({
         pendingPlace.current = undefined;
         setFollow(true);
         scrollToBottom();
-    }, [state.sendTick, cancelPendingScrollFrame, scrollToBottom]);
+    }, [state.sendTick, state.sendAfterSeq, cancelPendingScrollFrame, scrollToBottom]);
 
     useLayoutEffect(() => {
         const node = scrollRef.current;

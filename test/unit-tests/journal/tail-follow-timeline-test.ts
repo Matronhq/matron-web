@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { MatronJournalClient } from "../../../src/journal/client";
 import { MatronApp } from "../../../src/journal/components";
+import { newestSeq } from "../../../src/journal/stay-reading";
 import type { ClientState, Conversation, JournalEvent, Session } from "../../../src/journal/types";
 
 jest.mock("../../../res/matron-logo-simple.svg", () => "matron-logo.svg");
@@ -51,6 +52,12 @@ function signedInClient(): MatronJournalClient {
         connection: "online",
     };
     return client;
+}
+
+/** What the client patches on a send: the tick, and the tail as it stands. */
+function sent(client: MatronJournalClient): Partial<ClientState> {
+    const { sendTick, events } = client.getSnapshot();
+    return { sendTick: sendTick + 1, sendAfterSeq: newestSeq(events) };
 }
 
 function patchClient(client: MatronJournalClient, update: Partial<ClientState>): void {
@@ -168,7 +175,7 @@ describe("timeline tail following", () => {
 
         panel.dispatchEvent(new Event("scroll"));
         expect(callbacks.size).toBe(1);
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         await flushFrames();
 
         expect(callbacks.size).toBe(0);
@@ -187,10 +194,10 @@ describe("timeline tail following", () => {
 
         await act(async () =>
             patchClient(client, {
-                sendTick: client.getSnapshot().sendTick + 1,
                 events: [textEvent(1, "agent:test", "earlier"), textEvent(2, "user:tester", "a question")],
             }),
         );
+        await act(async () => patchClient(client, sent(client)));
         await flushFrames();
 
         expect(panel.scrollTop).toBe(0);
@@ -229,7 +236,7 @@ describe("timeline tail following", () => {
         setScrollMetrics(panel, 0);
         panel.dispatchEvent(new Event("scroll"));
         // The frame that would stop following has not run yet.
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         await flushFrames();
 
         expect(panel.scrollTop).toBe(0);
@@ -243,9 +250,9 @@ describe("timeline tail following", () => {
         setScrollMetrics(panel, 0);
         panel.dispatchEvent(new Event("scroll"));
         await flushFrames();
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         const first = sentLine();
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         expect(sentLine()?.trim()).toBe("Sent.");
         expect(sentLine()).not.toBe(first);
     });
@@ -257,7 +264,7 @@ describe("timeline tail following", () => {
         setScrollMetrics(panel, 0);
         panel.dispatchEvent(new Event("scroll"));
         await flushFrames();
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
 
         panel.scrollTop = 900;
@@ -280,7 +287,7 @@ describe("timeline tail following", () => {
         setScrollMetrics(panel, 0);
         panel.dispatchEvent(new Event("scroll"));
         await flushFrames();
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
 
         // The window grows taller than the transcript: nothing to scroll, so the reader is at the
@@ -301,7 +308,7 @@ describe("timeline tail following", () => {
         const pending = { localId: "p1", convoId: "c1", body: "", createdAt: 1, kind: "file" as const };
         await act(async () =>
             patchClient(client, {
-                sendTick: client.getSnapshot().sendTick + 1,
+                ...sent(client),
                 pendingMessages: [{ ...pending, attachState: "sending" }],
             }),
         );
@@ -314,11 +321,54 @@ describe("timeline tail following", () => {
 
         // Retried from further up (the retry counts as a send while the message still shows its
         // error), it fails again: the pill goes again.
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         await act(async () => patchClient(client, { pendingMessages: [{ ...pending, attachState: "uploading" }] }));
         expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
         await act(async () => patchClient(client, { pendingMessages: [{ ...pending, attachState: "error" }] }));
         expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).toBeNull();
+    });
+
+    it("takes the sent pill away when a later file of a tray send fails", async () => {
+        const client = signedInClient();
+        rendered = await renderClient(client);
+        const panel = rendered.container.querySelector<HTMLDivElement>(".mj_ChatView_messagePanel")!;
+        setScrollMetrics(panel, 0);
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        const file = new File(["x"], "notes.txt");
+        await act(async () =>
+            patchClient(client, {
+                ...sent(client),
+                composerAttachments: { c1: [{ id: "f2", file, state: "uploading" }] },
+            }),
+        );
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).not.toBeNull();
+
+        await act(async () =>
+            patchClient(client, { composerAttachments: { c1: [{ id: "f2", file, state: "failed", error: "No." }] } }),
+        );
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")).toBeNull();
+        expect(panel.scrollTop).toBe(0);
+    });
+
+    it("counts a reply that lands before the send renders", async () => {
+        const client = signedInClient();
+        patchClient(client, { events: [textEvent(1, "agent:test", "earlier")] });
+        rendered = await renderClient(client);
+        const panel = rendered.container.querySelector<HTMLDivElement>(".mj_ChatView_messagePanel")!;
+        setScrollMetrics(panel, 0);
+        panel.dispatchEvent(new Event("scroll"));
+        await flushFrames();
+        // The send and a fast reply reach the store in one go, before the timeline renders.
+        await act(async () =>
+            patchClient(client, {
+                ...sent(client),
+                events: [textEvent(1, "agent:test", "earlier"), textEvent(2, "agent:test", "a fast reply")],
+            }),
+        );
+        expect(rendered.container.querySelector(".mj_JumpToBottom_pill")?.textContent).toBe(
+            "Sent ✓ · 1 new reply · Jump to latest ↓",
+        );
     });
 
     it("keeps the place after own-send from further up while an older-history page is pending", async () => {
@@ -348,7 +398,7 @@ describe("timeline tail following", () => {
         await flushFrames();
 
         await act(async () => rendered?.container.querySelector<HTMLButtonElement>(".mj_LoadHistory")?.click());
-        await act(async () => patchClient(client, { sendTick: client.getSnapshot().sendTick + 1 }));
+        await act(async () => patchClient(client, sent(client)));
         expect(panel.scrollTop).toBe(100);
 
         await act(async () => {

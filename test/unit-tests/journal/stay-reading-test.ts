@@ -6,14 +6,17 @@ Please see LICENSE files in the repository root for full details.
 */
 
 import {
+    failedSends,
+    newestSeq,
     newlyFailed,
     repliesSince,
-    sendPoint,
     sentAnnouncement,
     stayPillLabel,
     stayPillName,
 } from "../../../src/journal/stay-reading";
-import type { JournalEvent, PendingMessage } from "../../../src/journal/types";
+import type { ComposerAttachment, JournalEvent, PendingMessage } from "../../../src/journal/types";
+
+const sendPoint = (events: JournalEvent[], tick: number) => ({ afterSeq: newestSeq(events), tick });
 
 const text = (seq: number, sender: string): JournalEvent => ({
     seq,
@@ -41,13 +44,18 @@ describe("stay where you are reading after sending", () => {
         expect(repliesSince([copy, text(12, "agent:a")], point)).toBe(1);
     });
 
-    it("sees a send fail only when a message newly fails", () => {
+    it("sees a send fail only when a message or a tray file newly fails", () => {
         const failed: PendingMessage = { localId: "a", convoId: "c1", body: "", createdAt: 1, attachState: "error" };
         const sending: PendingMessage = { ...failed, attachState: "sending" };
-        expect(newlyFailed([failed], [failed])).toBe(false);
-        expect(newlyFailed([sending], [failed])).toBe(true);
-        expect(newlyFailed([], [failed])).toBe(true);
-        expect(newlyFailed([failed], [sending])).toBe(false);
+        const file = new File(["x"], "notes.txt");
+        const staged: ComposerAttachment = { id: "f", file, state: "uploading" };
+        const fileFailed: ComposerAttachment = { ...staged, state: "failed" };
+        expect(newlyFailed(failedSends([failed]), failedSends([failed]))).toBe(false);
+        expect(newlyFailed(failedSends([sending]), failedSends([failed]))).toBe(true);
+        expect(newlyFailed(failedSends([]), failedSends([failed]))).toBe(true);
+        expect(newlyFailed(failedSends([failed]), failedSends([sending]))).toBe(false);
+        expect(newlyFailed(failedSends([], [staged]), failedSends([], [fileFailed]))).toBe(true);
+        expect(newlyFailed(failedSends([], [fileFailed]), failedSends([], [fileFailed]))).toBe(false);
     });
 
     it("says Sent once per send, so a second send is read out too", () => {

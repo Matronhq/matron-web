@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
-import type { JournalEvent, PendingMessage } from "./types";
+import type { ComposerAttachment, JournalEvent, PendingMessage } from "./types";
 import { copiedVoiceNoteWords } from "./voice-note-fold";
 
 /**
@@ -21,16 +21,28 @@ export interface SendPoint {
     tick: number;
 }
 
-export function sendPoint(events: readonly JournalEvent[], tick: number): SendPoint {
-    let afterSeq = -Infinity;
-    for (const event of events) afterSeq = Math.max(afterSeq, event.seq);
-    return { afterSeq, tick };
+/** The newest seq in the timeline, the send's tail; -Infinity when there are no events. */
+export function newestSeq(events: readonly JournalEvent[]): number {
+    let seq = -Infinity;
+    for (const event of events) seq = Math.max(seq, event.seq);
+    return seq;
 }
 
-/** A send that has just failed: a pending message newly in error since the last look. */
-export function newlyFailed(before: readonly PendingMessage[], after: readonly PendingMessage[]): boolean {
-    const failed = new Set(before.filter((m) => m.attachState === "error").map((m) => m.localId));
-    return after.some((m) => m.attachState === "error" && !failed.has(m.localId));
+/** What has failed to send: pending messages in error and the tray's failed files, by key. */
+export function failedSends(
+    pending: readonly PendingMessage[],
+    tray: readonly ComposerAttachment[] = [],
+): ReadonlySet<string> {
+    const keys = new Set<string>();
+    for (const message of pending) if (message.attachState === "error") keys.add(`message:${message.localId}`);
+    for (const item of tray) if (item.state === "failed") keys.add(`file:${item.id}`);
+    return keys;
+}
+
+/** A send that has just failed: something newly failed since the last look. */
+export function newlyFailed(before: ReadonlySet<string>, after: ReadonlySet<string>): boolean {
+    for (const key of after) if (!before.has(key)) return true;
+    return false;
 }
 
 /** The bridge's copy of a voice note's words is not a reply, whether or not its note is loaded. */
