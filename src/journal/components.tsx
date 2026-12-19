@@ -6442,12 +6442,14 @@ function Timeline({
         lastPending.current = state.pendingMessages;
     }, [state.pendingMessages]);
     // With nothing to scroll the reader is at the bottom, whatever the last scroll said: a window
-    // grown taller, or rows gone, leaves no scroll event behind.
-    const followIfNoOverflow = useCallback((): boolean => {
+    // grown taller, or rows gone, leaves no scroll event behind. Not while a conversation is still
+    // opening: its rows not here yet, or its remembered place not yet put back.
+    const followIfNoOverflow = useCallback((): void => {
         const node = scrollRef.current;
-        if (!node || node.scrollHeight > node.clientHeight || pendingPlace.current) return false;
-        if (!followingTail.current) setFollow(true);
-        return true;
+        const { selectedConversationId: id, events } = latestState.current;
+        if (!node || node.scrollHeight > node.clientHeight || followingTail.current) return;
+        if (pendingPlace.current || restoringFor.current !== id || events[0]?.convo_id !== id) return;
+        setFollow(true);
     }, []);
     useLayoutEffect(() => {
         followIfNoOverflow();
