@@ -1164,6 +1164,17 @@ export function ItemDetail({
     // tap clears it, so a key from an older failed attempt can never be replayed after the answer
     // has moved on (the journal would hand back that old comment and the new choice would be lost).
     const tapKeysRef = useRef<Map<string, { label: string; key: string }>>(new Map());
+    // A tap the journal accepted, per asking comment, held against the comment it answered: a sent
+    // answer refreshes the item but can leave the thread as it was (its re-read failed), and the
+    // thread must not still offer the agent's recommendation or miss the choice. A re-read thread
+    // brings new comment objects, which replace it; a failed tap records nothing.
+    const [confirmedTaps, setConfirmedTaps] = useState<ReadonlyMap<string, { label: string; on: TrackerComment }>>(
+        () => new Map(),
+    );
+    const withConfirmedTap = (comment: TrackerComment): TrackerComment => {
+        const confirmed = confirmedTaps.get(comment.id);
+        return confirmed && confirmed.on === comment ? { ...comment, chosen_action: confirmed.label } : comment;
+    };
     const tap = async (comment: TrackerComment, label: string): Promise<void> => {
         if (busy) return;
         let slot = tapKeysRef.current.get(comment.id);
@@ -1174,7 +1185,12 @@ export function ItemDetail({
         setBusy(true);
         try {
             const ok = await client.commentItem(item.num, { action: label, reply_to: comment.id }, slot.key);
-            if (ok) tapKeysRef.current.delete(comment.id);
+            if (ok) {
+                tapKeysRef.current.delete(comment.id);
+                // Held against the thread's own row (the button hands back a copy carrying the tap).
+                const on = thread.find((entry) => entry.id === comment.id) ?? comment;
+                setConfirmedTaps((current) => new Map(current).set(comment.id, { label, on }));
+            }
         } finally {
             setBusy(false);
         }
@@ -1497,7 +1513,7 @@ export function ItemDetail({
                                 key={comment.id}
                                 client={client}
                                 item={item}
-                                comment={comment}
+                                comment={withConfirmedTap(comment)}
                                 author={commentAuthor(comment, conversations, agents)}
                                 onOpenConvo={openConvo}
                                 onTrackerLink={onTrackerLink}
