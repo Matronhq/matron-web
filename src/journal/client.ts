@@ -2189,6 +2189,10 @@ export class MatronJournalClient {
         const persistOutcome = await this.persistPendingAttachment(message, file, db, gen);
         if (persistOutcome.kind === "persisted-terminal") return "persisted-terminal";
         if (persistOutcome.kind === "persist-failed") return "persist-failed";
+        // A voice note is a send once it is in the outbox, as a typed message is.
+        if (voiceNote && this.state.selectedConversationId === convoId) {
+            this.patch({ sendTick: this.state.sendTick + 1 });
+        }
         const optimisticRefresh = this.refreshSelectedConversation(convoId, db, gen).catch(() => undefined);
         await Promise.all([optimisticRefresh, this.runPendingUpload(message, file, owner)]);
         return "sent";

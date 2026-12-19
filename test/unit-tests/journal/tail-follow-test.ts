@@ -106,6 +106,15 @@ describe("sendTick", () => {
         expect(client.getSnapshot().sendTick).toBe(1);
     });
 
+    it("increments once a voice note is in the outbox", async () => {
+        const { client, database } = readyClient();
+
+        await client.sendVoiceNote(new Blob(["x"], { type: "audio/webm" }), PARENT.id);
+
+        expect(database.addToOutbox).toHaveBeenCalled();
+        expect(client.getSnapshot().sendTick).toBe(1);
+    });
+
     it("does not increment when a tray send's upload fails", async () => {
         const file = new File(["x"], "notes.txt", { type: "text/plain" });
         const { client, state } = readyClient({ tray: [{ id: "a", file, state: "staged" }] });
