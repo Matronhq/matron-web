@@ -2508,7 +2508,6 @@ export class MatronJournalClient {
                 planned.has(item.id) ? { ...item, state: "queued", progress: undefined, error: undefined } : item,
             ),
         );
-        if (this.state.selectedConversationId === convoId) this.patch({ sendTick: this.state.sendTick + 1 });
 
         const owner: AttachmentOwner = { gen, api, db };
         try {
@@ -2577,6 +2576,11 @@ export class MatronJournalClient {
             const message = this.buildPendingAttachment(step.file, convoId, index === 0 ? text : undefined);
             message.blobRef = mediaId;
             if (step.batch) message.batch = step.batch;
+            // A send happened once the first file has uploaded, not when its upload starts: an upload
+            // that fails sends nothing.
+            if (index === 0 && this.state.selectedConversationId === convoId) {
+                this.patch({ sendTick: this.state.sendTick + 1 });
+            }
             // Out of the tray as it joins the timeline, so the two never show the same file.
             this.setTray(
                 convoId,

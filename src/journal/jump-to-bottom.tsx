@@ -7,11 +7,11 @@ Please see LICENSE files in the repository root for full details.
 
 import React from "react";
 
-import { stayPillAnnouncement, stayPillLabel, stayPillName } from "./stay-reading";
+import { stayPillLabel, stayPillName } from "./stay-reading";
 
 /**
  * The timeline's jump-to-bottom button. After a send from a scrolled-up place (`sentReplies`
- * set) it is a pill that says so, counting the replies since, with a polite live line.
+ * set) it is a pill that says so, counting the replies since.
  */
 export function JumpToBottom({
     onClick,
@@ -28,18 +28,13 @@ export function JumpToBottom({
         );
     }
     return (
-        <>
-            <span className="mj_ScreenReaderOnly" role="status" aria-live="polite">
-                {stayPillAnnouncement(sentReplies)}
-            </span>
-            <button
-                type="button"
-                className="mj_JumpToBottom mj_JumpToBottom_pill"
-                aria-label={stayPillName(sentReplies)}
-                onClick={onClick}
-            >
-                {stayPillLabel(sentReplies)}
-            </button>
-        </>
+        <button
+            type="button"
+            className="mj_JumpToBottom mj_JumpToBottom_pill"
+            aria-label={stayPillName(sentReplies)}
+            onClick={onClick}
+        >
+            {stayPillLabel(sentReplies)}
+        </button>
     );
 }

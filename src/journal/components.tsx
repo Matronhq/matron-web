@@ -99,7 +99,7 @@ import {
     ResetPasswordPage,
 } from "./deferred-ui";
 import { JumpToBottom } from "./jump-to-bottom";
-import { newReplyCount, replyBaseline, type ReplyBaseline } from "./stay-reading";
+import { failedSends, repliesSince, sendPoint, type SendPoint } from "./stay-reading";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
 import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
@@ -6427,23 +6427,43 @@ function Timeline({
     const seenSendTick = useRef(state.sendTick);
     const followingTail = useRef(isFollowingTail);
     followingTail.current = isFollowingTail;
-    // Set by a send from a scrolled-up place; cleared on reaching the bottom or changing chat.
-    const [staySent, setStaySent] = useState<{ baseline: ReplyBaseline } | null>(null);
-    const replyKeys = useMemo(
-        () => state.events.filter((e) => e.type === "text" && !e.sender.startsWith("user:")).map((e) => e.seq),
-        [state.events],
-    );
-    const replyKeysRef = useRef(replyKeys);
-    replyKeysRef.current = replyKeys;
+    // Set by a send from a scrolled-up place; cleared on reaching the bottom, changing chat, or the
+    // send failing.
+    const [staySent, setStaySent] = useState<SendPoint | null>(null);
+    const latestState = useRef(state);
+    latestState.current = state;
     useEffect(() => {
         if (isFollowingTail) setStaySent(null);
     }, [isFollowingTail]);
     useEffect(() => setStaySent(null), [state.selectedConversationId]);
     useEffect(() => {
+        if (staySent && failedSends(state.pendingMessages) > staySent.failed) setStaySent(null);
+    }, [staySent, state.pendingMessages]);
+    // With nothing to scroll the reader is at the bottom, whatever the last scroll said: a window
+    // grown taller, or rows gone, leaves no scroll event behind.
+    const followIfNoOverflow = useCallback((): boolean => {
+        const node = scrollRef.current;
+        if (!node || node.scrollHeight > node.clientHeight || pendingPlace.current) return false;
+        if (!followingTail.current) setFollow(true);
+        return true;
+    }, []);
+    useLayoutEffect(() => {
+        followIfNoOverflow();
+    }, [visibleEvents, state.pendingMessages.length, isFollowingTail, followIfNoOverflow]);
+    useEffect(() => {
+        const node = scrollRef.current;
+        if (!node || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => followIfNoOverflow());
+        observer.observe(node);
+        if (listRef.current) observer.observe(listRef.current);
+        return () => observer.disconnect();
+    }, [followIfNoOverflow]);
+    useEffect(() => {
         if (seenSendTick.current === state.sendTick) return;
         seenSendTick.current = state.sendTick;
-        if (!followingTail.current) {
-            setStaySent({ baseline: replyBaseline(replyKeysRef.current) });
+        if (!followingTail.current && !followIfNoOverflow()) {
+            const { events, pendingMessages } = latestState.current;
+            setStaySent(sendPoint(events, pendingMessages));
             return;
         }
         cancelPendingScrollFrame();
@@ -6452,7 +6472,7 @@ function Timeline({
         pendingPlace.current = undefined;
         setFollow(true);
         scrollToBottom();
-    }, [state.sendTick, cancelPendingScrollFrame, scrollToBottom]);
+    }, [state.sendTick, cancelPendingScrollFrame, scrollToBottom, followIfNoOverflow]);
 
     useLayoutEffect(() => {
         const node = scrollRef.current;
@@ -6819,9 +6839,14 @@ function Timeline({
                     <ArrowUpToLineIcon aria-hidden />
                 </button>
             )}
+            {/* Said once, when a send from further up keeps the place; the timeline reads out the
+                replies itself. */}
+            <span className="mj_ScreenReaderOnly mj_JumpToBottom_sent" aria-live="polite">
+                {staySent ? "Sent." : ""}
+            </span>
             {!isFollowingTail && (
                 <JumpToBottom
-                    sentReplies={staySent ? newReplyCount(replyKeys, staySent.baseline) : undefined}
+                    sentReplies={staySent ? repliesSince(visibleEvents, staySent) : undefined}
                     onClick={() => {
                         pendingPlace.current = undefined;
                         setFollow(true);

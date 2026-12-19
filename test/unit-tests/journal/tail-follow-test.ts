@@ -91,13 +91,30 @@ describe("sendTick", () => {
         expect(client.getSnapshot().sendTick).toBe(1);
     });
 
-    it("increments when a tray send starts", async () => {
+    it("increments once a tray send's first file has uploaded", async () => {
         const file = new File(["x"], "notes.txt", { type: "text/plain" });
-        const { client } = readyClient({ tray: [{ id: "a", file, state: "staged" }] });
+        file.arrayBuffer = async () => new ArrayBuffer(1);
+        const { client } = readyClient({
+            tray: [
+                { id: "a", file, state: "staged" },
+                { id: "b", file, state: "staged" },
+            ],
+        });
 
         await client.sendStagedFiles(PARENT.id, "");
 
         expect(client.getSnapshot().sendTick).toBe(1);
+    });
+
+    it("does not increment when a tray send's upload fails", async () => {
+        const file = new File(["x"], "notes.txt", { type: "text/plain" });
+        const { client, state } = readyClient({ tray: [{ id: "a", file, state: "staged" }] });
+        state.api!.uploadMedia.mockRejectedValue(new Error("offline"));
+
+        await client.sendStagedFiles(PARENT.id, "");
+
+        expect(client.getSnapshot().sendTick).toBe(0);
+        expect(client.getSnapshot().composerAttachments[PARENT.id]?.[0]?.state).toBe("failed");
     });
 
     it("increments when an attachment retry finds a parent-conversation record", async () => {
