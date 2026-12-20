@@ -62,6 +62,8 @@ import {
     spawnConsentRequestId,
     statusRowText,
     plural,
+    recommendedAction,
+    recommendedReason,
 } from "./format";
 import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
@@ -197,6 +199,9 @@ function CommentActions({
     }
     const inert = disabled || readOnly;
     const gated = actions.filter((label) => needsApprovalKey(item, label, comment));
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = readOnly || comment.chosen_action ? null : recommendedAction(comment, actions);
+    const reason = recommended ? recommendedReason(comment, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions" role="group" aria-label="Quick replies">
@@ -207,7 +212,7 @@ function CommentActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={chosen}
                             disabled={inert || keyed}
                             title={keyed ? APPROVE_ON_DEVICE : undefined}
@@ -218,6 +223,7 @@ function CommentActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 && !readOnly ? (
                 <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
             ) : null}
@@ -238,7 +244,7 @@ function ItemActions({
     disabled,
     onTap,
 }: {
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: Pick<TrackerItem, "step_up" | "consent" | "recommended_action" | "recommended_reason" | "multi_select">;
     actions: string[];
     chosen: string | null;
     disabled: boolean;
@@ -248,6 +254,9 @@ function ItemActions({
     // A button that needs the approval key cannot be answered from this app: it stays visible, so
     // the user sees what is asked, but only the iPhone and Mac apps can sign the tap.
     const gated = actions.filter((label) => needsApprovalKey(item, label));
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = chosen ? null : recommendedAction(item, actions);
+    const reason = recommended ? recommendedReason(item, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions mj_TrackerItemActions" role="group" aria-label="Quick replies">
@@ -258,7 +267,7 @@ function ItemActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={isChosen}
                             disabled={disabled || keyed}
                             title={keyed ? APPROVE_ON_DEVICE : undefined}
@@ -269,6 +278,7 @@ function ItemActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 ? (
                 <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
             ) : null}
@@ -862,6 +872,8 @@ export function ItemDetail({
     // The thread as shown: a reply the user cancelled and then sent again edited is left out, so the
     // edit stands alone in its place.
     const thread = useMemo(() => hidingReplacedComments(comments), [comments]);
+    const threadRef = useRef(thread);
+    threadRef.current = thread;
 
     // Read state: an open item counts as seen, with its comments up to the newest one rendered, and
     // is reported again whenever a newer comment renders.
@@ -1154,6 +1166,17 @@ export function ItemDetail({
     // tap clears it, so a key from an older failed attempt can never be replayed after the answer
     // has moved on (the journal would hand back that old comment and the new choice would be lost).
     const tapKeysRef = useRef<Map<string, { label: string; key: string }>>(new Map());
+    // A tap the journal accepted, per asking comment, held against the comment it answered: a sent
+    // answer refreshes the item but can leave the thread as it was (its re-read failed), and the
+    // thread must not still offer the agent's recommendation or miss the choice. A re-read thread
+    // brings new comment objects, which replace it; a failed tap records nothing.
+    const [confirmedTaps, setConfirmedTaps] = useState<ReadonlyMap<string, { label: string; on: TrackerComment }>>(
+        () => new Map(),
+    );
+    const withConfirmedTap = (comment: TrackerComment): TrackerComment => {
+        const confirmed = confirmedTaps.get(comment.id);
+        return confirmed && confirmed.on === comment ? { ...comment, chosen_action: confirmed.label } : comment;
+    };
     const tap = async (comment: TrackerComment, label: string): Promise<void> => {
         if (busy) return;
         let slot = tapKeysRef.current.get(comment.id);
@@ -1164,7 +1187,12 @@ export function ItemDetail({
         setBusy(true);
         try {
             const ok = await client.commentItem(item.num, { action: label, reply_to: comment.id }, slot.key);
-            if (ok) tapKeysRef.current.delete(comment.id);
+            if (ok) {
+                tapKeysRef.current.delete(comment.id);
+                // The thread may have changed while the tap was pending. Hold it against the current row.
+                const on = threadRef.current.find((entry) => entry.id === comment.id) ?? comment;
+                setConfirmedTaps((current) => new Map(current).set(comment.id, { label, on }));
+            }
         } finally {
             setBusy(false);
         }
@@ -1487,7 +1515,7 @@ export function ItemDetail({
                                 key={comment.id}
                                 client={client}
                                 item={item}
-                                comment={comment}
+                                comment={withConfirmedTap(comment)}
                                 author={commentAuthor(comment, conversations, agents)}
                                 onOpenConvo={openConvo}
                                 onTrackerLink={onTrackerLink}
