@@ -872,6 +872,8 @@ export function ItemDetail({
     // The thread as shown: a reply the user cancelled and then sent again edited is left out, so the
     // edit stands alone in its place.
     const thread = useMemo(() => hidingReplacedComments(comments), [comments]);
+    const threadRef = useRef(thread);
+    threadRef.current = thread;
 
     // Read state: an open item counts as seen, with its comments up to the newest one rendered, and
     // is reported again whenever a newer comment renders.
@@ -1187,8 +1189,8 @@ export function ItemDetail({
             const ok = await client.commentItem(item.num, { action: label, reply_to: comment.id }, slot.key);
             if (ok) {
                 tapKeysRef.current.delete(comment.id);
-                // Held against the thread's own row (the button hands back a copy carrying the tap).
-                const on = thread.find((entry) => entry.id === comment.id) ?? comment;
+                // The thread may have changed while the tap was pending. Hold it against the current row.
+                const on = threadRef.current.find((entry) => entry.id === comment.id) ?? comment;
                 setConfirmedTaps((current) => new Map(current).set(comment.id, { label, on }));
             }
         } finally {
