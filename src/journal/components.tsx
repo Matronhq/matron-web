@@ -98,6 +98,8 @@ import {
     ForgotPasswordForm,
     ResetPasswordPage,
 } from "./deferred-ui";
+import { JumpToBottom } from "./jump-to-bottom";
+import { failedSends, newlyFailed, repliesSince, sentAnnouncement, type SendPoint } from "./stay-reading";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
 import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
@@ -2760,6 +2762,7 @@ const CONVERSATION_LIST_IGNORED_STATE = new Set<keyof ClientState>([
     "loadingHistory",
     "hasOlderHistory",
     "sendTick",
+    "sendAfterSeq",
     "dragActive",
     "subChatPane",
     // The Routines sheet reads its own state from the client; the list never does.
@@ -6421,17 +6424,66 @@ function Timeline({
 
     // A send goes to the bottom. Only a new send: on mount the timeline opens at the bottom anyway,
     // or at the remembered place.
+    // A send from further up keeps the reader's place instead (see stay-reading.ts).
     const seenSendTick = useRef(state.sendTick);
+    const followingTail = useRef(isFollowingTail);
+    followingTail.current = isFollowingTail;
+    // Set by a send from a scrolled-up place; cleared on reaching the bottom, changing chat, or the
+    // send failing.
+    const [staySent, setStaySent] = useState<SendPoint | null>(null);
+    const latestState = useRef(state);
+    latestState.current = state;
+    useEffect(() => {
+        if (isFollowingTail) setStaySent(null);
+    }, [isFollowingTail]);
+    useEffect(() => setStaySent(null), [state.selectedConversationId]);
+    // A send that fails takes the pill away: a pending message, or a file of a tray send, newly failed.
+    const failed = useMemo(
+        () => failedSends(state.pendingMessages, state.composerAttachments[state.selectedConversationId ?? ""]),
+        [state.pendingMessages, state.composerAttachments, state.selectedConversationId],
+    );
+    const lastFailed = useRef(failed);
+    useEffect(() => {
+        if (newlyFailed(lastFailed.current, failed)) setStaySent(null);
+        lastFailed.current = failed;
+    }, [failed]);
+    // With nothing to scroll the reader is at the bottom, whatever the last scroll said: a window
+    // grown taller, or rows gone, leaves no scroll event behind. Not while a conversation is still
+    // opening: its rows not here yet, or its remembered place not yet put back.
+    const followIfNoOverflow = useCallback((): void => {
+        const node = scrollRef.current;
+        const { selectedConversationId: id, events } = latestState.current;
+        if (!node || node.scrollHeight > node.clientHeight || followingTail.current) return;
+        if (pendingPlace.current || restoringFor.current !== id || events[0]?.convo_id !== id) return;
+        setFollow(true);
+    }, []);
+    useLayoutEffect(() => {
+        followIfNoOverflow();
+    }, [visibleEvents, state.pendingMessages.length, isFollowingTail, followIfNoOverflow]);
+    useEffect(() => {
+        const node = scrollRef.current;
+        if (!node || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => followIfNoOverflow());
+        observer.observe(node);
+        if (listRef.current) observer.observe(listRef.current);
+        return () => observer.disconnect();
+    }, [followIfNoOverflow]);
     useEffect(() => {
         if (seenSendTick.current === state.sendTick) return;
         seenSendTick.current = state.sendTick;
+        // Read the place now: the scroll handler's follow state lags a frame behind the reader.
+        const node = scrollRef.current;
+        if (node && !isNearBottom(node.scrollTop, node.scrollHeight, node.clientHeight)) {
+            setStaySent({ afterSeq: state.sendAfterSeq, tick: state.sendTick });
+            return;
+        }
         cancelPendingScrollFrame();
         historyScrollAnchor.current = undefined;
         historyScrollRestored.current = false;
         pendingPlace.current = undefined;
         setFollow(true);
         scrollToBottom();
-    }, [state.sendTick, cancelPendingScrollFrame, scrollToBottom]);
+    }, [state.sendTick, state.sendAfterSeq, cancelPendingScrollFrame, scrollToBottom]);
 
     useLayoutEffect(() => {
         const node = scrollRef.current;
@@ -6798,18 +6850,20 @@ function Timeline({
                     <ArrowUpToLineIcon aria-hidden />
                 </button>
             )}
+            {/* Said once, when a send from further up keeps the place; the timeline reads out the
+                replies itself. */}
+            <span className="mj_ScreenReaderOnly mj_JumpToBottom_sent" aria-live="polite">
+                {sentAnnouncement(staySent)}
+            </span>
             {!isFollowingTail && (
-                <button
-                    className="mj_JumpToBottom"
-                    aria-label="Jump to bottom"
+                <JumpToBottom
+                    sentReplies={staySent ? repliesSince(visibleEvents, staySent) : undefined}
                     onClick={() => {
                         pendingPlace.current = undefined;
                         setFollow(true);
                         scrollToBottom();
                     }}
-                >
-                    ↓
-                </button>
+                />
             )}
             {menu.state && (
                 <div

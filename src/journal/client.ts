@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import { newestSeq } from "./stay-reading";
 import {
     JOURNAL_ATTACHMENTS_MAX,
     JOURNAL_BODY_MAX,
@@ -508,6 +509,7 @@ function blankState(): ClientState {
         dragActive: false,
         composerAttachments: {},
         sendTick: 0,
+        sendAfterSeq: -Infinity,
     };
 }
 
@@ -2076,7 +2078,7 @@ export class MatronJournalClient {
         // message is durably queued) rather than gating it behind the async refresh below.
         if (this.state.selectedConversationId === conversationId) {
             try {
-                this.patch({ sendTick: this.state.sendTick + 1 });
+                this.bumpSendTick();
             } catch (error) {
                 console.warn("matron: post-send state update failed", error);
             }
@@ -2166,6 +2168,11 @@ export class MatronJournalClient {
         }
     }
 
+    /** A send happened: the timeline's signal to follow it, with the tail as it stood then. */
+    private bumpSendTick(): void {
+        this.patch({ sendTick: this.state.sendTick + 1, sendAfterSeq: newestSeq(this.state.events) });
+    }
+
     /**
      * `"sent"` means the attachment was durably persisted to the outbox and its upload was dispatched,
      * not that delivery was confirmed. Later upload failures resolve here and surface through the
@@ -2189,6 +2196,15 @@ export class MatronJournalClient {
         const persistOutcome = await this.persistPendingAttachment(message, file, db, gen);
         if (persistOutcome.kind === "persisted-terminal") return "persisted-terminal";
         if (persistOutcome.kind === "persist-failed") return "persist-failed";
+        // A voice note is a send once it is in the outbox, as a typed message is. A listener that
+        // throws must not keep its upload from starting.
+        if (voiceNote && this.state.selectedConversationId === convoId) {
+            try {
+                this.bumpSendTick();
+            } catch (error) {
+                console.warn("matron: post-send state update failed", error);
+            }
+        }
         const optimisticRefresh = this.refreshSelectedConversation(convoId, db, gen).catch(() => undefined);
         await Promise.all([optimisticRefresh, this.runPendingUpload(message, file, owner)]);
         return "sent";
@@ -2251,7 +2267,7 @@ export class MatronJournalClient {
                     return;
                 }
                 if (this.state.selectedConversationId === message.convoId) {
-                    this.patch({ sendTick: this.state.sendTick + 1 });
+                    this.bumpSendTick();
                 }
 
                 if (
@@ -2508,7 +2524,6 @@ export class MatronJournalClient {
                 planned.has(item.id) ? { ...item, state: "queued", progress: undefined, error: undefined } : item,
             ),
         );
-        if (this.state.selectedConversationId === convoId) this.patch({ sendTick: this.state.sendTick + 1 });
 
         const owner: AttachmentOwner = { gen, api, db };
         try {
@@ -2577,6 +2592,11 @@ export class MatronJournalClient {
             const message = this.buildPendingAttachment(step.file, convoId, index === 0 ? text : undefined);
             message.blobRef = mediaId;
             if (step.batch) message.batch = step.batch;
+            // A send happened once the first file has uploaded, not when its upload starts: an upload
+            // that fails sends nothing.
+            if (index === 0 && this.state.selectedConversationId === convoId) {
+                this.bumpSendTick();
+            }
             // Out of the tray as it joins the timeline, so the two never show the same file.
             this.setTray(
                 convoId,
