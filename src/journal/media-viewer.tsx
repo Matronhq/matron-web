@@ -171,6 +171,13 @@ export function useMediaViewer(): MediaViewerContextValue | undefined {
 // Object-URL loader — reuses the client's cached blob URL, with retry.
 // ---------------------------------------------------------------------------------------
 
+/**
+ * Where the viewer gets an item's bytes: an id in, a URL an <img> can paint out. The journal
+ * client is one (its cached `blob:` URLs); the composer's tray is another, for files that have
+ * not been sent yet.
+ */
+export type MediaUrlSource = Pick<MatronJournalClient, "mediaUrl">;
+
 interface ObjectUrlState {
     url?: string;
     loading: boolean;
@@ -179,7 +186,7 @@ interface ObjectUrlState {
     expired?: boolean;
 }
 
-export function useObjectUrl(client: MatronJournalClient, mediaId: string): ObjectUrlState & { retry: () => void } {
+export function useObjectUrl(client: MediaUrlSource, mediaId: string): ObjectUrlState & { retry: () => void } {
     const [state, setState] = useState<ObjectUrlState>({ loading: true });
     const [nonce, setNonce] = useState(0);
     useEffect(() => {
@@ -250,7 +257,7 @@ function svgDataUrl(blob: Blob): Promise<string> {
 // pass-through for types that already carry a usable content-type (raster). Exported for the
 // timeline's inline audio player.
 export function useRenderableObjectUrl(
-    client: MatronJournalClient,
+    client: MediaUrlSource,
     item: Pick<MediaItem, "mediaId" | "kind" | "filename" | "contentType">,
 ): ObjectUrlState & { retry: () => void } {
     const base = useObjectUrl(client, item.mediaId);
