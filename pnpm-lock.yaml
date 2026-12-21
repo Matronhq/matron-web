@@ -40,8 +40,8 @@ importers:
         specifier: ^19.2.8
         version: 19.2.8(react@19.2.8)
       react-markdown:
-        specifier: ^9.1.0
-        version: 9.1.0(@types/react@19.3.0)(react@19.2.8)
+        specifier: ^10.1.0
+        version: 10.1.0(@types/react@19.3.0)(react@19.2.8)
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1
@@ -71,8 +71,8 @@ importers:
         specifier: ^30.0.0
         version: 30.0.0
       '@types/node':
-        specifier: ^22.20.1
-        version: 22.20.5
+        specifier: ^26.6.12
+        version: 26.6.12
       '@types/react':
         specifier: ^19.2.18
         version: 19.3.0
@@ -89,14 +89,14 @@ importers:
         specifier: ^5.3.3
         version: 5.3.3
       copy-webpack-plugin:
-        specifier: ^13.0.1
-        version: 13.0.1(webpack@5.113.0)
+        specifier: ^14.0.0
+        version: 14.0.0(webpack@5.113.0)
       css-loader:
         specifier: ^7.1.4
         version: 7.1.5(webpack@5.113.0)
       dotenv:
-        specifier: ^17.4.2
-        version: 17.4.2
+        specifier: ^18.0.10
+        version: 18.0.10
       fake-indexeddb:
         specifier: ^6.2.5
         version: 6.2.8
@@ -105,7 +105,7 @@ importers:
         version: 5.6.8(webpack@5.113.0)
       jest:
         specifier: ^30.4.2
-        version: 30.5.2(@types/node@22.20.5)(babel-plugin-macros@3.1.0)
+        version: 30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0)
       jest-environment-jsdom:
         specifier: ^30.4.1
         version: 30.5.2
@@ -129,13 +129,13 @@ importers:
         version: 3.10.1
       sharp:
         specifier: ^0.35.4
-        version: 0.35.5(@types/node@22.20.5)
+        version: 0.35.5(@types/node@26.6.12)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
       webpack:
         specifier: ^5.109.2
-        version: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+        version: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-cli:
         specifier: ^6.0.1
         version: 6.0.1(webpack-dev-server@6.4.1)(webpack@5.113.0)
@@ -760,8 +760,8 @@ packages:
     peerDependencies:
       '@babel/core': ^7.0.0-0
 
-  '@babel/runtime@7.29.15':
-    resolution: {integrity: sha512-304gsbbGVmQc+cNGHzwHBlqepYdWLKj3VXCQBGt/EGcV7PUPfKI7kAUNW1FZEOCwlQiLvQjg1JEaAlRQ616h+Q==}
+  '@babel/runtime@7.29.20':
+    resolution: {integrity: sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==}
     engines: {node: '>=6.9.0'}
 
   '@babel/template@7.29.7':
@@ -1807,9 +1807,6 @@ packages:
   '@types/estree@1.0.10':
     resolution: {integrity: sha512-lTyOMnOcmRBzdCv6/4zUZCrEhV0xrqQiUZBZtVcbmLHBXKLnN8q89v/wKRF/Q0HbwVsqbIG3o5HDoFl9sduM+g==}
 
-  '@types/estree@1.0.9':
-    resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
-
   '@types/express-serve-static-core@5.1.5':
     resolution: {integrity: sha512-vsgs5l0MlHl43fH/q0GQ4lBU0NigaeQG2ojxaxA4moG/bIUIR4MytMMUCZ+zopYF0DFJFLP1ZaIriUbym0674A==}
 
@@ -1851,6 +1848,9 @@ packages:
 
   '@types/node@22.20.5':
     resolution: {integrity: sha512-U2+DNr+wSjpsTS/wZGYHq7GcwfuSmKiKvoPvK22zwTlRhU91yOniN4qRR5KhIjvif7ysw/dz/hKmfDH0Ris4aA==}
+
+  '@types/node@26.6.12':
+    resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
   '@types/parse-json@4.0.2':
     resolution: {integrity: sha512-dISoDXWWQwUquiKsyZ4Ng+HX2KsPL7LyHKHQwgGFEA3IaKac4Obd+h2a/a6waisAoepJlBcx9paWqjA8/HVjCw==}
@@ -1898,9 +1898,6 @@ packages:
 
   '@types/yargs@17.0.35':
     resolution: {integrity: sha512-qUHkeCyQFxMXg79wQfTtfndEC+N9ZZg76HJftDJp+qH2tV7Gj4OJi7l+PiWwJ+pWtW8GwSmqsDj/oymhrTWXjg==}
-
-  '@ungap/structured-clone@1.3.3':
-    resolution: {integrity: sha512-60YRaenCQcVjYEKOcG824+DRGGIQ3VKErcBoAEDJZz5bKIs2ZG+X/H9Nk+Q6EVkwJk5QNApxbrc5QtBSwtrXAg==}
 
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
@@ -2419,9 +2416,9 @@ packages:
     resolution: {integrity: sha512-yki5XnKuf750l50uGTllt6kKILY4nQ1eNIQatoXEByZ5dWgnKqbnqmTrBE5B4N7lrMJKQ2ytWMiTO2o0v6Ew/w==}
     engines: {node: '>= 0.6'}
 
-  copy-webpack-plugin@13.0.1:
-    resolution: {integrity: sha512-J+YV3WfhY6W/Xf9h+J1znYuqTye2xkBUIGyTPWuBAT27qajBa5mR4f8WBmfDY3YjRftT2kqZZiLi1qf0H+UOFw==}
-    engines: {node: '>= 18.12.0'}
+  copy-webpack-plugin@14.0.0:
+    resolution: {integrity: sha512-3JLW90aBGeaTLpM7mYQKpnVdgsUZRExY55giiZgLuX/xTQRUs1dOCwbBnWnvY6Q6rfZoXMNwzOQJCSZPppfqXA==}
+    engines: {node: '>= 20.9.0'}
     peerDependencies:
       webpack: ^5.1.0
 
@@ -2442,8 +2439,8 @@ packages:
       typescript:
         optional: true
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   css-blank-pseudo@8.0.2:
@@ -2594,9 +2591,10 @@ packages:
   dot-case@3.0.4:
     resolution: {integrity: sha512-Kv5nKlh6yRrdrGvxeJ2e5y2eRUpkUosIW4A2AS38zwSz27zu7ufDwQPi5Jhs3XAlGNetl3bmnGhQsMtkKJnj3w==}
 
-  dotenv@17.4.2:
-    resolution: {integrity: sha512-nI4U3TottKAcAD9LLud4Cb7b2QztQMUEfHbvhTH09bqXTxnSie8WnjPALV/WMCrJZ6UV/qHJ6L03OqO3LcdYZw==}
+  dotenv@18.0.10:
+    resolution: {integrity: sha512-89FAA1xchzK2mxVWdr5F/0rldwiueXs6zJM86rO66EzekR1iBdiXRthyG+m5GvkJaFH3C2LESzamTkgndmLT2A==}
     engines: {node: '>=12'}
+    hasBin: true
 
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
@@ -4031,8 +4029,8 @@ packages:
   react-is@19.3.1:
     resolution: {integrity: sha512-RRieF6IyxQBkcK6pP8xOHprLTPW6QjRkbGdImtqNme+/hYVwCZkLQLdlZGOhUqXwkS9IEynaGvPJtv6XB/cz0Q==}
 
-  react-markdown@9.1.0:
-    resolution: {integrity: sha512-xaijuJB0kzGiUdG7nc2MOMDUDBWPyGAjZtUrow9XxUeua8IqeP+VlIfAZ3bphpcLTnSZXz6z9jcVC/TCwbfgdw==}
+  react-markdown@10.1.0:
+    resolution: {integrity: sha512-qKxVopLT/TyA6BX3Ue5NwabOsAzm0Q7kAPwq6L+wWDwisYs7R8vZ0nRXqq6rkueboxpkjvLGU9fWifiX/ZZFxQ==}
     peerDependencies:
       '@types/react': '>=18'
       react: '>=18'
@@ -4403,6 +4401,9 @@ packages:
 
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
+  undici-types@8.9.0:
+    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
   unicode-canonical-property-names-ecmascript@2.0.1:
     resolution: {integrity: sha512-dA8WbNeb2a6oQzAQ55YlT5vQAWGV9WXOsi3SskE3bcCdM0P4SDd+24zS/OCacdRq5BkdsRj9q3Pg6YyQoxIGqg==}
@@ -5430,7 +5431,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@babel/runtime@7.29.15':
+  '@babel/runtime@7.29.20':
     optional: true
 
   '@babel/template@7.29.7':
@@ -6482,16 +6483,16 @@ snapshots:
   '@types/body-parser@1.19.6':
     dependencies:
       '@types/connect': 3.4.38
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/connect-history-api-fallback@1.5.4':
     dependencies:
       '@types/express-serve-static-core': 5.1.5
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/connect@3.4.38':
     dependencies:
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/debug@4.1.13':
     dependencies:
@@ -6499,15 +6500,13 @@ snapshots:
 
   '@types/estree-jsx@1.0.5':
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.10
 
   '@types/estree@1.0.10': {}
 
-  '@types/estree@1.0.9': {}
-
   '@types/express-serve-static-core@5.1.5':
     dependencies:
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
       '@types/qs': 6.15.1
       '@types/range-parser': 1.2.7
       '@types/send': 1.2.1
@@ -6559,6 +6558,10 @@ snapshots:
     dependencies:
       undici-types: 6.21.0
 
+  '@types/node@26.6.12':
+    dependencies:
+      undici-types: 8.9.0
+
   '@types/parse-json@4.0.2':
     optional: true
 
@@ -6576,7 +6579,7 @@ snapshots:
 
   '@types/send@1.2.1':
     dependencies:
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/serve-index@1.9.4':
     dependencies:
@@ -6585,7 +6588,7 @@ snapshots:
   '@types/serve-static@2.2.0':
     dependencies:
       '@types/http-errors': 2.0.5
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/stack-utils@2.0.3': {}
 
@@ -6597,15 +6600,13 @@ snapshots:
 
   '@types/ws@8.18.2':
     dependencies:
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   '@types/yargs-parser@21.0.3': {}
 
   '@types/yargs@17.0.35':
     dependencies:
       '@types/yargs-parser': 21.0.3
-
-  '@ungap/structured-clone@1.3.3': {}
 
   '@ungap/structured-clone@1.4.0': {}
 
@@ -6750,17 +6751,17 @@ snapshots:
 
   '@webpack-cli/configtest@3.0.1(webpack-cli@6.0.1)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-cli: 6.0.1(webpack-dev-server@6.4.1)(webpack@5.113.0)
 
   '@webpack-cli/info@3.0.1(webpack-cli@6.0.1)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-cli: 6.0.1(webpack-dev-server@6.4.1)(webpack@5.113.0)
 
   '@webpack-cli/serve@3.0.1(webpack-cli@6.0.1)(webpack-dev-server@6.4.1)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-cli: 6.0.1(webpack-dev-server@6.4.1)(webpack@5.113.0)
     optionalDependencies:
       webpack-dev-server: 6.4.1(webpack-cli@6.0.1)(webpack@5.113.0)
@@ -6853,7 +6854,7 @@ snapshots:
       '@babel/core': 7.29.13
       find-up: 5.0.0
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   babel-plugin-istanbul@8.0.0:
     dependencies:
@@ -6871,7 +6872,7 @@ snapshots:
 
   babel-plugin-macros@3.1.0:
     dependencies:
-      '@babel/runtime': 7.29.15
+      '@babel/runtime': 7.29.20
       cosmiconfig: 7.1.0
       resolve: 1.22.14
     optional: true
@@ -7099,14 +7100,14 @@ snapshots:
 
   cookie@0.7.2: {}
 
-  copy-webpack-plugin@13.0.1(webpack@5.113.0):
+  copy-webpack-plugin@14.0.0(webpack@5.113.0):
     dependencies:
       glob-parent: 6.0.2
       normalize-path: 3.0.0
       schema-utils: 4.8.5(webpack@5.113.0)
       serialize-javascript: 7.1.4
       tinyglobby: 0.2.17
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   core-js-compat@3.51.0:
     dependencies:
@@ -7130,7 +7131,7 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -7159,7 +7160,7 @@ snapshots:
       postcss-value-parser: 4.2.0
       semver: 7.8.6
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   css-prefers-color-scheme@11.0.1(postcss@8.5.33):
     dependencies:
@@ -7265,7 +7266,7 @@ snapshots:
       no-case: 3.0.4
       tslib: 2.9.1
 
-  dotenv@17.4.2: {}
+  dotenv@18.0.10: {}
 
   dunder-proto@1.0.1:
     dependencies:
@@ -7334,7 +7335,7 @@ snapshots:
 
   execa@5.1.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       get-stream: 6.0.1
       human-signals: 2.1.0
       is-stream: 2.0.1
@@ -7437,7 +7438,7 @@ snapshots:
 
   foreground-child@3.3.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       signal-exit: 4.1.0
 
   forwarded@0.2.0: {}
@@ -7511,7 +7512,7 @@ snapshots:
 
   hast-util-to-jsx-runtime@2.3.6:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.10
       '@types/hast': 3.0.5
       '@types/unist': 3.0.3
       comma-separated-tokens: 2.0.3
@@ -7567,7 +7568,7 @@ snapshots:
       pretty-error: 4.0.0
       tapable: 2.3.4
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   htmlparser2@6.1.0:
     dependencies:
@@ -7780,7 +7781,7 @@ snapshots:
       - babel-plugin-macros
       - supports-color
 
-  jest-cli@30.5.2(@types/node@22.20.5)(babel-plugin-macros@3.1.0):
+  jest-cli@30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0):
     dependencies:
       '@jest/core': 30.5.2(babel-plugin-macros@3.1.0)
       '@jest/test-result': 30.5.2
@@ -7788,7 +7789,7 @@ snapshots:
       chalk: 4.1.2
       exit-x: 0.2.2
       import-local: 3.2.0
-      jest-config: 30.5.2(@types/node@22.20.5)(babel-plugin-macros@3.1.0)
+      jest-config: 30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0)
       jest-util: 30.5.1
       jest-validate: 30.5.1
       yargs: 17.7.3
@@ -7826,6 +7827,37 @@ snapshots:
       strip-json-comments: 3.1.1
     optionalDependencies:
       '@types/node': 22.20.5
+    transitivePeerDependencies:
+      - babel-plugin-macros
+      - supports-color
+
+  jest-config@30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0):
+    dependencies:
+      '@babel/core': 7.29.13
+      '@jest/get-type': 30.5.0
+      '@jest/pattern': 30.5.0
+      '@jest/test-sequencer': 30.5.2
+      '@jest/types': 30.5.1
+      babel-jest: 30.5.2(@babel/core@7.29.13)
+      chalk: 4.1.2
+      ci-info: 4.5.0
+      deepmerge: 4.3.1
+      glob: 13.0.7
+      graceful-fs: 4.2.12
+      jest-circus: 30.5.2(babel-plugin-macros@3.1.0)
+      jest-docblock: 30.5.0
+      jest-environment-node: 30.5.2
+      jest-regex-util: 30.5.0
+      jest-resolve: 30.5.1
+      jest-runner: 30.5.2
+      jest-util: 30.5.1
+      jest-validate: 30.5.1
+      parse-json: 5.2.0
+      pretty-format: 30.5.1
+      slash: 3.0.0
+      strip-json-comments: 3.1.1
+    optionalDependencies:
+      '@types/node': 26.6.12
     transitivePeerDependencies:
       - babel-plugin-macros
       - supports-color
@@ -8060,12 +8092,12 @@ snapshots:
       merge-stream: 2.0.0
       supports-color: 8.1.1
 
-  jest@30.5.2(@types/node@22.20.5)(babel-plugin-macros@3.1.0):
+  jest@30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0):
     dependencies:
       '@jest/core': 30.5.2(babel-plugin-macros@3.1.0)
       '@jest/types': 30.5.1
       import-local: 3.2.0
-      jest-cli: 30.5.2(@types/node@22.20.5)(babel-plugin-macros@3.1.0)
+      jest-cli: 30.5.2(@types/node@26.6.12)(babel-plugin-macros@3.1.0)
     transitivePeerDependencies:
       - '@types/node'
       - babel-plugin-macros
@@ -8301,7 +8333,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
-      '@ungap/structured-clone': 1.3.3
+      '@ungap/structured-clone': 1.4.0
       devlop: 1.1.0
       micromark-util-sanitize-uri: 2.0.1
       trim-lines: 3.0.1
@@ -8562,7 +8594,7 @@ snapshots:
     dependencies:
       schema-utils: 4.8.5(webpack@5.113.0)
       tapable: 2.3.4
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   minimatch@10.2.6:
     dependencies:
@@ -8572,16 +8604,16 @@ snapshots:
     dependencies:
       brace-expansion: 2.1.8
 
-  minimizer-webpack-plugin@5.14.1(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack@5.113.0):
+  minimizer-webpack-plugin@5.14.1(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack@5.113.0):
     dependencies:
       jest-worker: 27.5.1
       schema-utils: 4.8.5(webpack@5.113.0)
       terser: 5.51.4
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
     optionalDependencies:
       clean-css: 5.3.3
       postcss: 8.5.33
-      sharp: 0.35.5(@types/node@22.20.5)
+      sharp: 0.35.5(@types/node@26.6.12)
 
   minimizer-webpack-plugin@5.6.1(clean-css@5.3.3)(postcss@8.5.33)(webpack@5.113.0):
     dependencies:
@@ -8589,7 +8621,7 @@ snapshots:
       jest-worker: 27.5.1
       schema-utils: 4.8.5(webpack@5.113.0)
       terser: 5.51.4
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
     optionalDependencies:
       clean-css: 5.3.3
       postcss: 8.5.33
@@ -8875,7 +8907,7 @@ snapshots:
       postcss: 8.5.33
       semver: 7.8.6
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
     transitivePeerDependencies:
       - typescript
 
@@ -9090,7 +9122,7 @@ snapshots:
 
   react-is@19.3.1: {}
 
-  react-markdown@9.1.0(@types/react@19.3.0)(react@19.2.8):
+  react-markdown@10.1.0(@types/react@19.3.0)(react@19.2.8):
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
@@ -9229,7 +9261,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   schema-utils@4.8.7(webpack@5.113.0):
     dependencies:
@@ -9238,7 +9270,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
 
   semver@6.3.2: {}
 
@@ -9289,7 +9321,7 @@ snapshots:
     dependencies:
       kind-of: 6.0.3
 
-  sharp@0.35.5(@types/node@22.20.5):
+  sharp@0.35.5(@types/node@26.6.12):
     dependencies:
       '@img/colour': 1.1.0
       detect-libc: 2.1.2
@@ -9320,7 +9352,7 @@ snapshots:
       '@img/sharp-win32-arm64': 0.35.5
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
-      '@types/node': 22.20.5
+      '@types/node': 26.6.12
 
   shebang-command@2.0.0:
     dependencies:
@@ -9515,6 +9547,8 @@ snapshots:
 
   undici-types@6.21.0: {}
 
+  undici-types@8.9.0: {}
+
   unicode-canonical-property-names-ecmascript@2.0.1: {}
 
   unicode-match-property-ecmascript@2.0.0:
@@ -9637,13 +9671,13 @@ snapshots:
       '@webpack-cli/serve': 3.0.1(webpack-cli@6.0.1)(webpack-dev-server@6.4.1)(webpack@5.113.0)
       colorette: 2.0.20
       commander: 12.1.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       envinfo: 7.21.0
       fastest-levenshtein: 1.0.16
       import-local: 3.2.0
       interpret: 3.1.1
       rechoir: 0.8.0
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-merge: 6.0.1
     optionalDependencies:
       webpack-dev-server: 6.4.1(webpack-cli@6.0.1)(webpack@5.113.0)
@@ -9654,7 +9688,7 @@ snapshots:
       mime-db: 1.54.0
       schema-utils: 4.8.7(webpack@5.113.0)
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
@@ -9683,7 +9717,7 @@ snapshots:
       webpack-dev-middleware: 8.9.1(webpack@5.113.0)
       ws: 8.23.4
     optionalDependencies:
-      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1)
+      webpack: 5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1)
       webpack-cli: 6.0.1(webpack-dev-server@6.4.1)(webpack@5.113.0)
     transitivePeerDependencies:
       - bufferutil
@@ -9698,7 +9732,7 @@ snapshots:
 
   webpack-sources@3.7.1: {}
 
-  webpack@5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack-cli@6.0.1):
+  webpack@5.113.0(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack-cli@6.0.1):
     dependencies:
       '@types/estree': 1.0.10
       '@types/json-schema': 7.0.15
@@ -9711,7 +9745,7 @@ snapshots:
       events: 3.3.0
       graceful-fs: 4.2.12
       mime-db: 1.54.0
-      minimizer-webpack-plugin: 5.14.1(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@22.20.5))(webpack@5.113.0)
+      minimizer-webpack-plugin: 5.14.1(clean-css@5.3.3)(postcss@8.5.33)(sharp@0.35.5(@types/node@26.6.12))(webpack@5.113.0)
       schema-utils: 4.8.5(webpack@5.113.0)
       tapable: 2.3.4
       watchpack: 2.6.4
