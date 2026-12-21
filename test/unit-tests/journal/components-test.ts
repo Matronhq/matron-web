@@ -2911,6 +2911,10 @@ describe("attachment composer", () => {
             await flush();
             expect(container.querySelector(".mj_MediaViewer_name")?.textContent).toBe("second.png");
             expect(container.querySelector(".mj_MediaViewer_count")?.textContent).toBe("1 / 1");
+
+            // Closing returns focus to the thumbnail of the picture that was on screen.
+            await act(async () => button(container, "Close").click());
+            expect(document.activeElement).toBe(button(container, "Preview second.png"));
         });
 
         it("does not open by itself when a picture that left the tray comes back", async () => {

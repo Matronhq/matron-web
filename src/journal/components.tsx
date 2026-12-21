@@ -7596,9 +7596,16 @@ function AttachmentTray({
     // The picture on screen in the viewer, which may not be the one it was opened on.
     const shown = preview.items.find((item) => item.mediaId === preview.shownId);
     const shownAttachment = attachments.find((item) => item.id === preview.shownId);
+    // Focus goes back to the thumbnail of the picture on screen when the viewer closes, which is
+    // the one that opened it unless the user has stepped to another.
+    const trayRef = useRef<HTMLDivElement>(null);
+    const shownThumb =
+        [...(trayRef.current?.querySelectorAll<HTMLElement>("[data-staged-id]") ?? [])].find(
+            (thumb) => thumb.dataset.stagedId === preview.shownId,
+        ) ?? preview.opener;
     return (
         <>
-            <div className="mj_AttachmentTray" role="list" aria-label="Attachments">
+            <div ref={trayRef} className="mj_AttachmentTray" role="list" aria-label="Attachments">
                 {attachments.map((attachment) => (
                     <StagedAttachmentChip
                         key={attachment.id}
@@ -7619,7 +7626,7 @@ function AttachmentTray({
                     client={preview.source}
                     items={preview.items}
                     initialMediaId={shown.mediaId}
-                    opener={preview.opener}
+                    opener={shownThumb}
                     onClose={preview.close}
                     onShow={preview.show}
                     canDownload={false}
@@ -7788,6 +7795,7 @@ function StagedAttachmentChip({
                 <button
                     type="button"
                     className="mj_StagedAttachment_preview"
+                    data-staged-id={attachment.id}
                     aria-label={`Preview ${file.name}`}
                     title={`Preview ${file.name}`}
                     onClick={(event) => onPreview(event.currentTarget)}

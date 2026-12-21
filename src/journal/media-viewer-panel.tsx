@@ -737,12 +737,16 @@ export function MediaViewer({
     );
 
     // Focus the close button on open; restore focus to the opener on close.
+    // The opener is read when the viewer closes: a caller may name a different one while it is open
+    // (the tray, once the thumbnail that opened it has gone).
+    const openerRef = useRef(opener);
+    openerRef.current = opener;
     useEffect(() => {
         closeRef.current?.focus();
         return () => {
-            if (opener?.isConnected) opener.focus();
+            if (openerRef.current?.isConnected) openerRef.current.focus();
         };
-    }, [opener]);
+    }, []);
 
     // Announce item changes for screen readers.
     useEffect(() => {
