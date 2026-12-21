@@ -694,12 +694,20 @@ export function MediaViewer({
     /** What the thumbnail strip holds, for assistive tech. */
     stripLabel?: string;
 }): React.ReactElement | null {
-    // The shown item is followed by id, so it stays on screen when items before it leave the list
-    // (a staged picture that has been sent). If it leaves itself, the one now in its place shows.
-    const [shownId, setShownId] = useState(initialMediaId);
-    const lastIndex = useRef(0);
-    const found = items.findIndex((candidate) => candidate.mediaId === shownId);
-    const index = found === -1 ? lastIndex.current : found;
+    // The shown item is remembered by position and id. The position is trusted while it still
+    // holds that id, because a list can hold the same media more than once. When items before it
+    // leave the list (a staged picture that has been sent) it is found again by id; if it has left
+    // itself, the one now in its place shows.
+    const [shown, setShown] = useState(() => ({
+        index: Math.max(
+            0,
+            items.findIndex((candidate) => candidate.mediaId === initialMediaId),
+        ),
+        mediaId: initialMediaId,
+    }));
+    const moved = items[shown.index]?.mediaId === shown.mediaId ? shown.index : -1;
+    const found = moved === -1 ? items.findIndex((candidate) => candidate.mediaId === shown.mediaId) : moved;
+    const index = found === -1 ? shown.index : found;
     const cardRef = useRef<HTMLDivElement>(null);
     const closeRef = useRef<HTMLButtonElement>(null);
     const liveRef = useRef<HTMLDivElement>(null);
@@ -708,7 +716,6 @@ export function MediaViewer({
 
     const safeIndex = Math.min(index, Math.max(0, items.length - 1));
     const item = items[safeIndex];
-    lastIndex.current = safeIndex;
     const shownMediaId = item?.mediaId;
     const onShowRef = useRef(onShow);
     onShowRef.current = onShow;
@@ -730,8 +737,8 @@ export function MediaViewer({
 
     const goTo = useCallback(
         (next: number): void => {
-            const target = items[Math.min(items.length - 1, Math.max(0, next))];
-            if (target) setShownId(target.mediaId);
+            const index = Math.min(items.length - 1, Math.max(0, next));
+            if (items[index]) setShown({ index, mediaId: items[index].mediaId });
         },
         [items],
     );
