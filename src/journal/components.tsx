@@ -7593,8 +7593,9 @@ function AttachmentTray({
     // A failed send says so out loud too: the chip's label changes, but a label change isn't announced.
     const failure = attachments.find((item) => item.state === "failed" && !item.unsendable);
     const preview = useStagedPreview(attachments);
-    const shown = preview.items.find((item) => item.mediaId === preview.openId);
-    const shownAttachment = attachments.find((item) => item.id === preview.openId);
+    // The picture on screen in the viewer, which may not be the one it was opened on.
+    const shown = preview.items.find((item) => item.mediaId === preview.shownId);
+    const shownAttachment = attachments.find((item) => item.id === preview.shownId);
     return (
         <>
             <div className="mj_AttachmentTray" role="list" aria-label="Attachments">
@@ -7620,6 +7621,8 @@ function AttachmentTray({
                     initialMediaId={shown.mediaId}
                     opener={preview.opener}
                     onClose={preview.close}
+                    onShow={preview.show}
+                    canDownload={false}
                     stripLabel="Pictures attached to this message"
                     // A file that is on its way out can no longer be taken back.
                     onRemove={
@@ -7666,9 +7669,11 @@ export function stagedPreviewItems(attachments: readonly ComposerAttachment[]): 
 function useStagedPreview(attachments: readonly ComposerAttachment[]): {
     items: MediaItem[];
     source: MediaUrlSource;
-    openId: string | undefined;
+    /** The picture on screen, while the viewer is open. */
+    shownId: string | undefined;
     opener: HTMLElement | null;
     open: (id: string, opener: HTMLElement | null) => void;
+    show: (item: MediaItem) => void;
     close: () => void;
 } {
     const [open, setOpen] = useState<{ id: string; opener: HTMLElement | null }>();
@@ -7708,12 +7713,23 @@ function useStagedPreview(attachments: readonly ComposerAttachment[]): {
         };
     }, []);
     const close = useCallback(() => setOpen(undefined), []);
+    // The viewer closes when the picture on screen leaves the tray (sent, failed, or another
+    // conversation's tray). Forget it then, so it can't open by itself if that picture comes back.
+    const shownId = open?.id;
+    const gone = shownId !== undefined && !items.some((item) => item.mediaId === shownId);
+    useEffect(() => {
+        if (gone) setOpen(undefined);
+    }, [gone]);
     return {
         items,
         source,
-        openId: open?.id,
+        shownId: gone ? undefined : shownId,
         opener: open?.opener ?? null,
         open: useCallback((id, opener) => setOpen({ id, opener }), []),
+        show: useCallback(
+            (item) => setOpen((was) => (was && was.id !== item.mediaId ? { ...was, id: item.mediaId } : was)),
+            [],
+        ),
         close,
     };
 }

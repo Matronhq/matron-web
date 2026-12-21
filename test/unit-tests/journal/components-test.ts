@@ -2888,6 +2888,49 @@ describe("attachment composer", () => {
             expect(container.querySelector(".mj_MediaViewer_remove")).toBeNull();
         });
 
+        it("follows the picture on screen, not the one it was opened on", async () => {
+            const first = staged("a", "first.png");
+            const second = staged("b", "second.png");
+            const client = await renderTray([{ ...first, state: "uploading", progress: 0.5 }, second]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+            // Uploading: neither Remove nor Download.
+            expect(container.querySelector(".mj_MediaViewer_remove")).toBeNull();
+            expect(container.querySelector(".mj_MediaViewer_download")).toBeNull();
+
+            await act(async () => {
+                document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+            });
+            await flush();
+            // The staged one on screen can be removed.
+            expect(container.querySelector(".mj_MediaViewer_remove")).not.toBeNull();
+
+            // The picture it was opened on is sent and leaves: the one on screen stays.
+            await act(async () => internals(client).patch({ composerAttachments: { c1: [second] } }));
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_name")?.textContent).toBe("second.png");
+            expect(container.querySelector(".mj_MediaViewer_count")?.textContent).toBe("1 / 1");
+        });
+
+        it("does not open by itself when a picture that left the tray comes back", async () => {
+            const first = staged("a", "first.png");
+            const client = await renderTray([first]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+
+            await act(async () =>
+                internals(client).patch({
+                    composerAttachments: { c1: [{ ...first, state: "failed", error: "Server busy." }] },
+                }),
+            );
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+            await act(async () => internals(client).patch({ composerAttachments: { c1: [first] } }));
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+        });
+
         it("closes when the shown picture leaves the tray", async () => {
             const client = await renderTray([staged("a", "first.png")]);
             const { container } = rendered!;

@@ -672,6 +672,8 @@ export function MediaViewer({
     opener,
     onClose,
     onRemove,
+    canDownload = true,
+    onShow,
     stripLabel = "Media in this conversation",
 }: {
     client: MediaUrlSource;
@@ -685,13 +687,19 @@ export function MediaViewer({
      * download of a file that is still on this device. The caller closes the viewer.
      */
     onRemove?: (item: MediaItem) => void;
+    /** False for files that have not been sent: there is nothing to download of one. */
+    canDownload?: boolean;
+    /** Told which item is on screen, at open and on every step. */
+    onShow?: (item: MediaItem) => void;
     /** What the thumbnail strip holds, for assistive tech. */
     stripLabel?: string;
 }): React.ReactElement | null {
-    const [index, setIndex] = useState(() => {
-        const found = items.findIndex((item) => item.mediaId === initialMediaId);
-        return found === -1 ? 0 : found;
-    });
+    // The shown item is followed by id, so it stays on screen when items before it leave the list
+    // (a staged picture that has been sent). If it leaves itself, the one now in its place shows.
+    const [shownId, setShownId] = useState(initialMediaId);
+    const lastIndex = useRef(0);
+    const found = items.findIndex((candidate) => candidate.mediaId === shownId);
+    const index = found === -1 ? lastIndex.current : found;
     const cardRef = useRef<HTMLDivElement>(null);
     const closeRef = useRef<HTMLButtonElement>(null);
     const liveRef = useRef<HTMLDivElement>(null);
@@ -700,6 +708,14 @@ export function MediaViewer({
 
     const safeIndex = Math.min(index, Math.max(0, items.length - 1));
     const item = items[safeIndex];
+    lastIndex.current = safeIndex;
+    const shownMediaId = item?.mediaId;
+    const onShowRef = useRef(onShow);
+    onShowRef.current = onShow;
+    useEffect(() => {
+        const shown = items.find((candidate) => candidate.mediaId === shownMediaId);
+        if (shown) onShowRef.current?.(shown);
+    }, [shownMediaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const announce = useCallback((message: string): void => {
         if (liveRef.current) liveRef.current.textContent = message;
@@ -714,9 +730,10 @@ export function MediaViewer({
 
     const goTo = useCallback(
         (next: number): void => {
-            setIndex(() => Math.min(items.length - 1, Math.max(0, next)));
+            const target = items[Math.min(items.length - 1, Math.max(0, next))];
+            if (target) setShownId(target.mediaId);
         },
-        [items.length],
+        [items],
     );
 
     // Focus the close button on open; restore focus to the opener on close.
@@ -813,7 +830,7 @@ export function MediaViewer({
                             <span>Remove</span>
                         </button>
                     ) : (
-                        !item.expired && <DownloadLink client={client} item={item} />
+                        canDownload && !item.expired && <DownloadLink client={client} item={item} />
                     )}
                     <button
                         ref={closeRef}
