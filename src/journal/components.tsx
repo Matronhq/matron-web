@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 
 import matronLogo from "../../res/matron-logo-simple.svg";
 import { namedPastedFiles } from "./pasted-files";
+import { PasskeyPrompt } from "./PasskeySettings";
 import { UpdatePrompt } from "./update-check";
 import { leaveResetPage, takeResetLink, useForgotPasswordEnabled } from "./reset-link";
 // Loaded for its side effect: applies the saved theme and follows the system setting from first paint on.
@@ -8269,6 +8270,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
             <TrackerLinkInfoContext.Provider value={trackerLinkInfo}>
                 <div className="mj_App_wrapper">
                     <UpdatePrompt />
+                    <PasskeyPrompt client={client} />
                     <div ref={appContent} className="mj_App">
                         <ConversationList client={client} state={state} width={leftPanel.width} />
                         <div
