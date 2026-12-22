@@ -217,8 +217,13 @@ describe("what a passkey may sign", () => {
     });
 
     it("answers only when the passkey is ready and the journal has not refused the item", () => {
-        const view = { offered: true, hasDeviceKey: true, journal: "journal.example" };
+        const key = { keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909", credentialId: "AAEC" };
+        const view = { offered: true, hasDeviceKey: true, journal: "journal.example", key };
         const target = { item: ITEM, comment: null };
+        // Ready, but the journal did not say which credential holds the key: it cannot sign.
+        expect(
+            passkeyAnswers({ passkey: { ...view, phase: "ready", key: { ...key, credentialId: undefined } } }, target),
+        ).toBe(false);
         expect(passkeyAnswers({ passkey: { ...view, phase: "ready" } }, target)).toBe(true);
         expect(passkeyAnswers({ passkey: { ...view, phase: "needs_attach" } }, target)).toBe(false);
         expect(passkeyAnswers({ passkey: { ...view, phase: "suspended" } }, target)).toBe(false);
@@ -339,7 +344,9 @@ describe("readPasskeyView", () => {
             true,
             "https://chat.example",
         );
-        expect(view?.existing).toEqual([{ keyId: KEY_ID, name: "Work laptop", fingerprint: "7734f909" }]);
+        expect(view?.existing).toEqual([
+            { keyId: KEY_ID, name: "Work laptop", fingerprint: "7734f909", credentialId: "AAEC" },
+        ]);
         expect(view?.siteCredentials).toEqual(["AAEC"]);
         // A suspended one is not offered, but an authenticator that holds it is still not given another.
         const suspended = readPasskeyView(

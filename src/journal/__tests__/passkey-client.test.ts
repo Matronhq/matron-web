@@ -442,9 +442,11 @@ describe("which credential signs", () => {
     it("signs nothing when the journal does not say which credential holds the key", async () => {
         const api = fakeApi();
         const client = clientWith(api, { passkey: { ...READY, key: { ...READY.key!, credentialId: undefined } } });
-        expect(await client.tapItem({ item: question(), comment: null, label: "Merge" }, "k")).toBe(false);
+        // The buttons are not offered in that state; a tap sent anyway carries no approval.
+        await client.tapItem({ item: question(), comment: null, label: "Merge" }, "k");
         expect(credentials.get).not.toHaveBeenCalled();
-        expect(api.postItemComment).not.toHaveBeenCalled();
+        expect(api.approvalNonce).not.toHaveBeenCalled();
+        expect((api.postItemComment.mock.calls[0] as [number, Record<string, unknown>])[1].approval).toBeUndefined();
     });
 
     it("uses a passkey the account already has for this site, then sets it up like any other", async () => {
@@ -456,11 +458,16 @@ describe("which credential signs", () => {
         await client.loadApprovalKeys();
         expect(client.getSnapshot().passkey).toMatchObject({
             phase: "none",
-            existing: [{ keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909" }],
+            existing: [{ keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909", credentialId: "AAEC" }],
         });
         client.usePasskey("f".repeat(64)); // not one of the account's: ignored
         expect(readStoredPasskey(SESSION)).toBeUndefined();
+        api.approvalKeys.mockRejectedValue(new JournalApiError("offline", 0));
         client.usePasskey(KEY_ID);
+        // Shown as this browser's at once, even though the read that follows fails.
+        expect(client.getSnapshot().passkey).toMatchObject({ phase: "needs_attach", key: { keyId: KEY_ID } });
+        api.approvalKeys.mockResolvedValue(keysAnswer({ keys: [phone, passkeyRow({ device_id: null })] }));
+        await client.loadApprovalKeys();
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(client.getSnapshot().passkey).toMatchObject({ phase: "needs_attach", key: { credentialId: "AAEC" } });
         expect(credentials.get).not.toHaveBeenCalled();

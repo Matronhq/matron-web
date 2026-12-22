@@ -3649,6 +3649,9 @@ export class MatronJournalClient {
         if (!session || !found || this.state.passkeyBusy || readStoredPasskey(session)) return;
         writeStoredPasskey(session, { keyId, name: found.name });
         this.patch({ passkeyError: undefined });
+        // Chosen: it shows as this browser's at once, to be set up on this sign-in. The read below
+        // corrects that if the passkey is already here, or gone.
+        this.setPasskeyPhase("needs_attach", found);
         void this.loadApprovalKeys();
     }
 

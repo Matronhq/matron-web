@@ -440,7 +440,7 @@ export interface PasskeyView {
      * authenticator here may hold already (a synced passkey, or this browser after its storage was
      * cleared). One of them can be used here instead of making another.
      */
-    existing?: Array<{ keyId: string; name: string; fingerprint: string }>;
+    existing?: Array<{ keyId: string; name: string; fingerprint: string; credentialId: string }>;
     /** The credential ids of the account's live passkeys for this site. */
     siteCredentials?: string[];
     /** The stored passkey is no longer on the account (removed, or its request ran out). */
@@ -500,6 +500,7 @@ export function readPasskeyView(
                 keyId: row.key_id as string,
                 name: typeof row.name === "string" ? row.name : "",
                 fingerprint: fingerprintOf(row.key_id as string),
+                credentialId: row.credential_id as string,
             }));
         return { ...base, phase: "none", ...(offered && existing.length ? { existing } : {}) };
     }
@@ -533,6 +534,8 @@ export function passkeyAnswers(
 ): boolean {
     return (
         state.passkey?.phase === "ready" &&
+        // Without the journal's word on which credential holds the key, nothing can be signed.
+        !!state.passkey.key?.credentialId &&
         passkeyMaySign(target) &&
         state.passkeyRefusedItems?.has(target.item.id) !== true
     );

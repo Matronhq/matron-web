@@ -33,7 +33,14 @@ const view = (phase: PasskeyView["phase"], over: Partial<PasskeyView> = {}): Pas
     phase,
     ...(phase === "none"
         ? {}
-        : { key: { keyId: "7734f909".padEnd(64, "0"), name: "Chrome on Mac", fingerprint: "7734f909" } }),
+        : {
+              key: {
+                  keyId: "7734f909".padEnd(64, "0"),
+                  name: "Chrome on Mac",
+                  fingerprint: "7734f909",
+                  credentialId: "AAEC",
+              },
+          }),
     ...over,
 });
 
