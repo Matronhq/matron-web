@@ -511,11 +511,18 @@ export class JournalApi {
         private token?: string,
     ) {}
 
+    /**
+     * `platform: "web"` tells the journal this sign-in is a browser session.
+     * The journal keeps it with the device and never changes it: a browser
+     * session cannot hold a full-strength approval key, which lives in a
+     * phone's or Mac's secure hardware. A journal that predates the field
+     * ignores it.
+     */
     public login(username: string, password: string, deviceName: string): Promise<LoginResponse> {
         return this.json<LoginResponse>("/login", {
             method: "POST",
             authenticated: false,
-            body: { username, password, device_name: deviceName },
+            body: { username, password, device_name: deviceName, platform: "web" },
         });
     }
 
