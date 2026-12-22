@@ -581,6 +581,8 @@ export function passkeyFailureMessage(error: unknown): string | undefined {
             return "This server doesn't allow passkeys made on this site.";
         case "key_exists":
             return "That passkey is already enrolled. Remove it from your authenticator and try again.";
+        case "passkey_needs_browser":
+            return "Sign out and sign in again, then add the passkey: this sign-in started before passkeys were available.";
         case "full_tier_from_browser":
             return "A browser can't hold that kind of approval key.";
         case "approval_invalid":
