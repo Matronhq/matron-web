@@ -230,11 +230,13 @@ describe("what a passkey may sign", () => {
 });
 
 describe("readPasskeyView", () => {
-    const stored: StoredPasskey = { keyId: KEY_ID, credentialId: "AAEC", name: "Chrome on Mac" };
+    const stored: StoredPasskey = { keyId: KEY_ID, name: "Chrome on Mac" };
     const phone = { key_id: "a".repeat(64), kind: "enclave", device_id: 3, revoked_at: null };
     const passkey = {
         key_id: KEY_ID,
         kind: "passkey",
+        credential_id: "AAEC",
+        origin: "https://chat.example",
         name: "Work laptop",
         device_id: 12,
         revoked_at: null,
@@ -313,6 +315,44 @@ describe("readPasskeyView", () => {
         expect(readPasskeyView(asked(13), stored, 12, true)?.phase).toBe("needs_attach");
     });
 
+    it("takes the credential from the journal's record of the key", () => {
+        const at = (keys: unknown[]): unknown =>
+            readPasskeyView(answer({ keys }), stored, 12, true, "https://chat.example")?.key;
+        expect(at([phone, passkey])).toMatchObject({ credentialId: "AAEC" });
+        expect(at([phone, { ...passkey, credential_id: undefined }])).not.toHaveProperty("credentialId");
+        expect(at([phone, { ...passkey, credential_id: "not base64url!" }])).not.toHaveProperty("credentialId");
+    });
+
+    it("lists the account's live passkeys for this site when the browser has none of its own", () => {
+        const other = { ...passkey, key_id: "c".repeat(64), origin: "https://other.example", credential_id: "BBBB" };
+        const view = readPasskeyView(
+            answer({
+                keys: [
+                    phone,
+                    passkey,
+                    other,
+                    { ...passkey, key_id: "d".repeat(64), credential_id: "CCCC", revoked_at: 4 },
+                ],
+            }),
+            undefined,
+            12,
+            true,
+            "https://chat.example",
+        );
+        expect(view?.existing).toEqual([{ keyId: KEY_ID, name: "Work laptop", fingerprint: "7734f909" }]);
+        expect(view?.siteCredentials).toEqual(["AAEC"]);
+        // A suspended one is not offered, but an authenticator that holds it is still not given another.
+        const suspended = readPasskeyView(
+            answer({ keys: [phone, { ...passkey, suspended_at: 9 }] }),
+            undefined,
+            12,
+            true,
+            "https://chat.example",
+        );
+        expect(suspended?.existing).toBeUndefined();
+        expect(suspended?.siteCredentials).toEqual(["AAEC"]);
+    });
+
     it("says suspended before anything else, and gone once revoked", () => {
         expect(
             readPasskeyView(answer({ keys: [phone, { ...passkey, suspended_at: 99 }] }), stored, 12, true)?.phase,
@@ -331,7 +371,7 @@ describe("what this browser remembers", () => {
     afterEach(() => localStorage.clear());
 
     it("keeps one passkey per journal and account, and drops a record it cannot read", () => {
-        const record: StoredPasskey = { keyId: KEY_ID, credentialId: "AAEC", name: "Chrome on Mac", requestId: "kr_1" };
+        const record: StoredPasskey = { keyId: KEY_ID, name: "Chrome on Mac", requestId: "kr_1" };
         writeStoredPasskey(session, record);
         expect(readStoredPasskey(session)).toEqual(record);
         expect(readStoredPasskey({ ...session, userId: 5 })).toBeUndefined();

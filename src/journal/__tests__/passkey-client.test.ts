@@ -29,12 +29,14 @@ const READY: PasskeyView = {
     hasDeviceKey: true,
     journal: "journal.example",
     phase: "ready",
-    key: { keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909" },
+    key: { keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909", credentialId: "AAEC" },
 };
 const phone = { key_id: "a".repeat(64), kind: "enclave", device_id: 3, revoked_at: null };
 const passkeyRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     key_id: KEY_ID,
     kind: "passkey",
+    credential_id: "AAEC",
+    origin: window.location.origin,
     name: "Chrome on Mac",
     device_id: 12,
     revoked_at: null,
@@ -115,7 +117,7 @@ beforeEach(() => {
     localStorage.clear();
     credentials.create.mockReset();
     credentials.get.mockReset().mockResolvedValue(assertion());
-    writeStoredPasskey(SESSION, { keyId: KEY_ID, credentialId: "AAEC", name: "Chrome on Mac" });
+    writeStoredPasskey(SESSION, { keyId: KEY_ID, name: "Chrome on Mac" });
 });
 
 afterEach(() => jest.useRealTimers());
@@ -399,7 +401,7 @@ describe("adding and removing", () => {
     });
 
     it("drops a request that ran out, and says so", async () => {
-        writeStoredPasskey(SESSION, { keyId: KEY_ID, credentialId: "AAEC", name: "Chrome on Mac", requestId: "kr_1" });
+        writeStoredPasskey(SESSION, { keyId: KEY_ID, name: "Chrome on Mac", requestId: "kr_1" });
         const client = clientWith(fakeApi({ approvalKeys: jest.fn().mockResolvedValue(keysAnswer()) }));
         await client.loadApprovalKeys();
         expect(client.getSnapshot().passkey).toMatchObject({ phase: "none", gone: "expired" });
@@ -415,5 +417,137 @@ describe("the Coordinator lock", () => {
         );
         await client.loadApprovalKeys();
         expect(client.getSnapshot().approvalKeyLock).toBe(false);
+    });
+});
+
+describe("which credential signs", () => {
+    it("asks for the credential the journal has on record for the key, not one remembered here", async () => {
+        // An entry left by an older build, with a credential id that is not this key's.
+        localStorage.setItem(
+            `mj_passkey:${encodeURIComponent(SESSION.serverUrl)}:${SESSION.userId}`,
+            JSON.stringify({ keyId: KEY_ID, credentialId: "c3RhbGU", name: "Chrome on Mac" }),
+        );
+        const api = fakeApi({
+            approvalKeys: jest
+                .fn()
+                .mockResolvedValue(keysAnswer({ keys: [phone, passkeyRow({ credential_id: "anVybmFs" })] })),
+        });
+        const client = clientWith(api);
+        await client.loadApprovalKeys();
+        await client.tapItem({ item: question(), comment: null, label: "Merge" }, "k");
+        const request = (credentials.get.mock.calls[0] as [CredentialRequestOptions])[0].publicKey!;
+        expect(toBase64Url(request.allowCredentials![0].id as Uint8Array)).toBe("anVybmFs");
+    });
+
+    it("signs nothing when the journal does not say which credential holds the key", async () => {
+        const api = fakeApi();
+        const client = clientWith(api, { passkey: { ...READY, key: { ...READY.key!, credentialId: undefined } } });
+        expect(await client.tapItem({ item: question(), comment: null, label: "Merge" }, "k")).toBe(false);
+        expect(credentials.get).not.toHaveBeenCalled();
+        expect(api.postItemComment).not.toHaveBeenCalled();
+    });
+
+    it("uses a passkey the account already has for this site, then sets it up like any other", async () => {
+        localStorage.clear();
+        const api = fakeApi({
+            approvalKeys: jest.fn().mockResolvedValue(keysAnswer({ keys: [phone, passkeyRow({ device_id: null })] })),
+        });
+        const client = clientWith(api);
+        await client.loadApprovalKeys();
+        expect(client.getSnapshot().passkey).toMatchObject({
+            phase: "none",
+            existing: [{ keyId: KEY_ID, name: "Chrome on Mac", fingerprint: "7734f909" }],
+        });
+        client.usePasskey("f".repeat(64)); // not one of the account's: ignored
+        expect(readStoredPasskey(SESSION)).toBeUndefined();
+        client.usePasskey(KEY_ID);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(client.getSnapshot().passkey).toMatchObject({ phase: "needs_attach", key: { credentialId: "AAEC" } });
+        expect(credentials.get).not.toHaveBeenCalled();
+    });
+});
+
+describe("when the read after a step fails", () => {
+    const down = (): jest.Mock => jest.fn().mockRejectedValue(new JournalApiError("offline", 0));
+
+    it("still waits for the phone or Mac after the journal took a new passkey, and reads again", async () => {
+        jest.useFakeTimers();
+        localStorage.clear();
+        const cose = [
+            0xa5,
+            1,
+            2,
+            3,
+            0x26,
+            0x20,
+            1,
+            0x21,
+            0x58,
+            0x20,
+            ...new Array<number>(32).fill(1),
+            0x22,
+            0x58,
+            0x20,
+            ...new Array<number>(32).fill(2),
+        ];
+        const authData = [
+            ...new Array<number>(32).fill(7),
+            0x45,
+            0,
+            0,
+            0,
+            0,
+            ...new Array<number>(16).fill(0),
+            0,
+            3,
+            1,
+            2,
+            3,
+            ...cose,
+        ];
+        const attestationObject = new Uint8Array([
+            0xa1,
+            0x68,
+            ...Array.from("authData", (c) => c.charCodeAt(0)),
+            0x58,
+            authData.length,
+            ...authData,
+        ]).buffer;
+        credentials.create.mockResolvedValue({ response: { attestationObject } });
+        const api = fakeApi({ approvalKeys: down() });
+        const client = clientWith(api, { passkey: { ...READY, phase: "none", key: undefined } });
+        expect(await client.enrolPasskey("Work laptop")).toBe(true);
+        const stored = readStoredPasskey(SESSION)!;
+        expect(client.getSnapshot().passkey).toMatchObject({
+            phase: "awaiting_enrol",
+            key: { keyId: stored.keyId, fingerprint: stored.keyId.slice(0, 8) },
+        });
+        const reads = api.approvalKeys.mock.calls.length;
+        await jest.advanceTimersByTimeAsync(3000);
+        expect(api.approvalKeys.mock.calls.length).toBeGreaterThan(reads);
+    });
+
+    it("waits for the phone or Mac after a 202 on attach, and is ready after a 200", async () => {
+        const waiting = clientWith(
+            fakeApi({
+                approvalKeys: down(),
+                attachApprovalKey: jest.fn().mockResolvedValue({ key: {}, attach_request: { id: "ar_1" } }),
+            }),
+            { passkey: { ...READY, phase: "needs_attach" } },
+        );
+        await waiting.attachPasskey();
+        expect(waiting.getSnapshot().passkey?.phase).toBe("awaiting_attach");
+        (waiting as unknown as { api: unknown }).api = undefined; // stop its reads
+        const here = clientWith(fakeApi({ approvalKeys: down() }), { passkey: { ...READY, phase: "needs_attach" } });
+        await here.attachPasskey();
+        expect(here.getSnapshot().passkey?.phase).toBe("ready");
+    });
+
+    it("stops offering a removed passkey", async () => {
+        const client = clientWith(fakeApi({ approvalKeys: down() }), { passkey: READY });
+        expect(await client.removePasskey()).toBe(true);
+        expect(client.getSnapshot().passkey).toMatchObject({ phase: "none" });
+        expect(client.getSnapshot().passkey?.key).toBeUndefined();
+        expect(readStoredPasskey(SESSION)).toBeUndefined();
     });
 });

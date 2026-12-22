@@ -78,11 +78,13 @@ export function PasskeySettings({ client }: { client: MatronJournalClient }): Re
 
     let status: React.ReactNode;
     let actions: React.ReactNode = null;
+    let existing: NonNullable<PasskeyView["existing"]> = [];
     switch (passkey.phase) {
         case "none":
             status = passkey.hasDeviceKey
                 ? "Answer questions that need your approval key from this browser, with a passkey. Your iPhone or Mac approves it first."
                 : "A passkey needs an approval key on your iPhone or Mac to approve it. Add one there first.";
+            existing = passkey.hasDeviceKey ? (passkey.existing ?? []) : [];
             actions =
                 passkey.hasDeviceKey && !adding ? (
                     <button
@@ -201,6 +203,29 @@ export function PasskeySettings({ client }: { client: MatronJournalClient }): Re
                     </span>
                     {actions ? <span className="mj_SettingsSheet_rowActions">{actions}</span> : null}
                 </div>
+                {existing.map((found) => (
+                    <div
+                        key={found.keyId}
+                        className="mj_SettingsSheet_row mj_PasskeySettings_form"
+                        data-passkey-existing
+                    >
+                        <span className="mj_SettingsSheet_help">
+                            Already on your account: {found.name} · fingerprint <code>{found.fingerprint}</code>. If
+                            this browser can reach it, use it here.
+                        </span>
+                        <span className="mj_SettingsSheet_rowActions">
+                            <button
+                                type="button"
+                                className="mj_SettingsSheet_rowButton"
+                                data-action="passkey-use-existing"
+                                disabled={busy}
+                                onClick={() => client.usePasskey(found.keyId)}
+                            >
+                                Use This One
+                            </button>
+                        </span>
+                    </div>
+                ))}
                 {passkey.phase === "none" && adding ? (
                     <form
                         className="mj_SettingsSheet_row mj_PasskeySettings_form"

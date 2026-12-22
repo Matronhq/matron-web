@@ -46,8 +46,10 @@ import {
     tapStatement,
     toBase64Url,
     writeStoredPasskey,
-    fromBase64Url,
+    fingerprintOf,
     type PasskeyApproval,
+    type PasskeyPhase,
+    type PasskeyView,
     type StoredPasskey,
     type TapTarget,
 } from "./passkeys";
@@ -3521,11 +3523,7 @@ export class MatronJournalClient {
         } else {
             // Enrolled now: the request it waited on is done with.
             if (stored?.requestId && view.phase !== "awaiting_enrol") {
-                writeStoredPasskey(session, {
-                    keyId: stored.keyId,
-                    credentialId: stored.credentialId,
-                    name: stored.name,
-                });
+                writeStoredPasskey(session, { keyId: stored.keyId, name: stored.name });
             }
             this.patch({ passkey: view });
         }
@@ -3573,7 +3571,19 @@ export class MatronJournalClient {
             { journal, user, keyId: stored.keyId, nonce, signedAt: Date.now() },
             subject,
         );
-        return signWithPasskey(stored.credentialId, statement);
+        return signWithPasskey(this.passkeyCredential(stored), statement);
+    }
+
+    /**
+     * Which credential signs for this browser's passkey: the one the journal has on record for that
+     * key, never one remembered here, so the assertion always comes from the key the statement names.
+     */
+    private passkeyCredential(stored: StoredPasskey): string {
+        const key = this.state.passkey?.key;
+        if (!key?.credentialId || key.keyId !== stored.keyId) {
+            throw new Error("This server didn't say which passkey to use. Reload and try again.");
+        }
+        return key.credentialId;
     }
 
     /** Runs one passkey step from Settings or a prompt: busy while it runs, its failure in words. */
@@ -3607,28 +3617,48 @@ export class MatronJournalClient {
         return this.passkeyStep(async (api, session) => {
             const label = name.trim().slice(0, 40);
             if (!label) throw new Error("Give the passkey a name.");
-            if (!this.state.passkey?.offered) throw new Error("This server isn't set up for passkeys.");
-            const previous = readStoredPasskey(session);
-            const made = await createPasskey(
-                session.username,
-                previous ? fromBase64Url(previous.credentialId) : undefined,
-            );
+            const view = this.state.passkey;
+            if (!view?.offered) throw new Error("This server isn't set up for passkeys.");
+            const made = await createPasskey(session.username, view.siteCredentials);
             const keyId = await keyIdOf(made.publicKey);
-            const credentialId = toBase64Url(made.credentialId);
             const request = await api.requestPasskey({
                 public_key: toBase64Url(made.publicKey),
                 name: label,
-                credential_id: credentialId,
+                credential_id: toBase64Url(made.credentialId),
                 rp_id: window.location.hostname,
                 origin: window.location.origin,
                 synced: made.backupEligible,
             });
             if (this.api !== api) return;
-            writeStoredPasskey(session, { keyId, credentialId, name: label, requestId: request.id });
-            // A read sent before the request existed would say the passkey is gone: drop it.
-            this.approvalKeysSeq += 1;
+            writeStoredPasskey(session, { keyId, name: label, requestId: request.id });
+            // The journal took the request: that is the state now, whether or not the read below
+            // gets through. A read sent before the request existed would say the passkey is gone.
+            this.setPasskeyPhase("awaiting_enrol", { keyId, name: label, fingerprint: fingerprintOf(keyId) });
             await this.loadApprovalKeys();
         });
+    }
+
+    /**
+     * Uses a passkey the account already has for this site, held by an authenticator this browser
+     * can reach: a synced passkey, or this browser's own after its storage was cleared. Nothing is
+     * signed here; it is then set up on this sign-in like any other.
+     */
+    public usePasskey(keyId: string): void {
+        const session = this.state.session;
+        const found = this.state.passkey?.existing?.find((candidate) => candidate.keyId === keyId);
+        if (!session || !found || this.state.passkeyBusy || readStoredPasskey(session)) return;
+        writeStoredPasskey(session, { keyId, name: found.name });
+        this.patch({ passkeyError: undefined });
+        void this.loadApprovalKeys();
+    }
+
+    /** What a step just changed, shown at once; the key list read after it confirms or corrects it. */
+    private setPasskeyPhase(phase: PasskeyPhase, key?: NonNullable<PasskeyView["key"]>): void {
+        const view = this.state.passkey;
+        if (!view) return;
+        this.approvalKeysSeq += 1; // newer than any read still in flight
+        this.patch({ passkey: { ...view, phase, key, existing: undefined, gone: undefined } });
+        this.watchPasskey();
     }
 
     /**
@@ -3639,11 +3669,13 @@ export class MatronJournalClient {
     public attachPasskey(): Promise<boolean> {
         return this.passkeyStep(async (api, session) => {
             const stored = readStoredPasskey(session);
-            if (!stored || this.state.passkey?.phase !== "needs_attach") return;
+            const key = this.state.passkey?.key;
+            if (!stored || !key || this.state.passkey?.phase !== "needs_attach") return;
             const approval = await this.signPasskeyAccount(api, stored, { op: "attach_key", key_id: stored.keyId });
-            await api.attachApprovalKey(approval);
+            const answer = await api.attachApprovalKey(approval);
             if (this.api !== api) return;
-            this.approvalKeysSeq += 1;
+            // The journal either moved the passkey here or asked a phone or Mac to approve the move.
+            this.setPasskeyPhase(answer?.attach_request ? "awaiting_attach" : "ready", key);
             await this.loadApprovalKeys();
         });
     }
@@ -3657,7 +3689,8 @@ export class MatronJournalClient {
             await api.revokeApprovalKey(stored.keyId, approval);
             if (this.api !== api) return;
             writeStoredPasskey(session, undefined);
-            this.approvalKeysSeq += 1;
+            // Removed: no button may still offer it, whether or not the read below gets through.
+            this.setPasskeyPhase("none");
             await this.loadApprovalKeys();
         });
     }
@@ -3709,7 +3742,7 @@ export class MatronJournalClient {
                 { journal, user, keyId: stored.keyId, nonce, signedAt: Date.now() },
                 target,
             );
-            approval = await signWithPasskey(stored.credentialId, statement);
+            approval = await signWithPasskey(this.passkeyCredential(stored), statement);
         } catch (error) {
             if (this.api === api) {
                 this.patch({ passkeyBusy: false, trackerError: passkeyFailureMessage(error) ?? errorMessage(error) });

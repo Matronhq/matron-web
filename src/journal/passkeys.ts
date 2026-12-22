@@ -297,7 +297,7 @@ const PROMPT_TIMEOUT_MS = 120_000;
  * for it. The user handle is random: a second browser that shares a synced authenticator gets its
  * own credential instead of replacing the first one's.
  */
-export async function createPasskey(username: string, exclude?: Uint8Array): Promise<NewCredential> {
+export async function createPasskey(username: string, exclude: readonly string[] = []): Promise<NewCredential> {
     let credential: Credential | null;
     try {
         credential = await navigator.credentials.create({
@@ -309,7 +309,8 @@ export async function createPasskey(username: string, exclude?: Uint8Array): Pro
                 authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
                 attestation: "none",
                 timeout: PROMPT_TIMEOUT_MS,
-                ...(exclude ? { excludeCredentials: [{ type: "public-key", id: bufferOf(exclude) }] } : {}),
+                // The account's passkeys for this site: an authenticator that holds one is not given another.
+                excludeCredentials: exclude.map((id) => ({ type: "public-key" as const, id: fromBase64Url(id) })),
             },
         });
     } catch (error) {
@@ -320,12 +321,6 @@ export async function createPasskey(username: string, exclude?: Uint8Array): Pro
         AuthenticatorAttestationResponse | undefined;
     if (!response?.attestationObject) throw new Error("The browser returned no passkey.");
     return parseAttestationObject(new Uint8Array(response.attestationObject));
-}
-
-function bufferOf(bytes: Uint8Array): ArrayBuffer {
-    const copy = new ArrayBuffer(bytes.length);
-    new Uint8Array(copy).set(bytes);
-    return copy;
 }
 
 /**
@@ -365,13 +360,13 @@ export async function signWithPasskey(credentialId: string, statement: string): 
 // ── What this browser remembers ──────────────────────────────────────────────────────────────
 
 /**
- * The passkey this browser made for an account. Nothing here is secret: the private key never
- * leaves the authenticator. It outlives a sign-out, because the passkey does.
+ * Which of the account's passkeys is this browser's: its key id, and the name it was given. Nothing
+ * here is secret, and nothing here says which credential signs: that comes from the journal's own
+ * record of the key, so the credential asked for always matches the key a statement names. It
+ * outlives a sign-out, because the passkey does.
  */
 export interface StoredPasskey {
     keyId: string;
-    /** Unpadded base64url: which credential to ask the authenticator for. */
-    credentialId: string;
     name: string;
     /** Set until the key has been seen on the account: the request a phone or Mac must approve. */
     requestId?: string;
@@ -388,15 +383,12 @@ export function readStoredPasskey(session: Pick<Session, "serverUrl" | "userId">
             !parsed ||
             typeof parsed.keyId !== "string" ||
             !/^[0-9a-f]{64}$/.test(parsed.keyId) ||
-            typeof parsed.credentialId !== "string" ||
-            !/^[A-Za-z0-9_-]+$/.test(parsed.credentialId) ||
             typeof parsed.name !== "string"
         ) {
             return undefined;
         }
         return {
             keyId: parsed.keyId,
-            credentialId: parsed.credentialId,
             name: parsed.name,
             ...(typeof parsed.requestId === "string" ? { requestId: parsed.requestId } : {}),
         };
@@ -438,10 +430,25 @@ export interface PasskeyView {
     /** The host statements must name; null while approval keys are off on the journal. */
     journal: string | null;
     phase: PasskeyPhase;
-    /** This browser's passkey, in every phase but `none`. */
-    key?: { keyId: string; name: string; fingerprint: string };
+    /**
+     * This browser's passkey, in every phase but `none`. `credentialId` (unpadded base64url) is the
+     * journal's record of which credential holds the key; absent until the key is enrolled.
+     */
+    key?: { keyId: string; name: string; fingerprint: string; credentialId?: string };
+    /**
+     * With no passkey of this browser's: the account's live passkeys made for this site, which an
+     * authenticator here may hold already (a synced passkey, or this browser after its storage was
+     * cleared). One of them can be used here instead of making another.
+     */
+    existing?: Array<{ keyId: string; name: string; fingerprint: string }>;
+    /** The credential ids of the account's live passkeys for this site. */
+    siteCredentials?: string[];
     /** The stored passkey is no longer on the account (removed, or its request ran out). */
     gone?: "removed" | "expired";
+}
+
+function validCredentialId(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -466,14 +473,41 @@ export function readPasskeyView(
     stored: StoredPasskey | undefined,
     deviceId: number,
     available: boolean = passkeysAvailable(),
+    origin: string = window.location.origin,
 ): PasskeyView | undefined {
     if (!isRecord(raw) || !Array.isArray(raw.keys)) return undefined;
     const keys = rows(raw.keys);
     const journal = typeof raw.journal === "string" && raw.journal ? raw.journal : null;
     const offered = available && journal !== null && Array.isArray(raw.kinds) && raw.kinds.includes("passkey");
-    const base = { offered, hasDeviceKey: keys.some(isLiveDeviceKey), journal };
-    if (!stored) return { ...base, phase: "none" };
-    const key = { keyId: stored.keyId, name: stored.name, fingerprint: fingerprintOf(stored.keyId) };
+    const site = keys.filter(
+        (row) =>
+            row.kind === "passkey" &&
+            row.revoked_at == null &&
+            row.origin === origin &&
+            typeof row.key_id === "string" &&
+            validCredentialId(row.credential_id),
+    );
+    const base = {
+        offered,
+        hasDeviceKey: keys.some(isLiveDeviceKey),
+        journal,
+        ...(site.length ? { siteCredentials: site.map((row) => row.credential_id as string) } : {}),
+    };
+    if (!stored) {
+        const existing = site
+            .filter((row) => row.suspended_at == null)
+            .map((row) => ({
+                keyId: row.key_id as string,
+                name: typeof row.name === "string" ? row.name : "",
+                fingerprint: fingerprintOf(row.key_id as string),
+            }));
+        return { ...base, phase: "none", ...(offered && existing.length ? { existing } : {}) };
+    }
+    const key: NonNullable<PasskeyView["key"]> = {
+        keyId: stored.keyId,
+        name: stored.name,
+        fingerprint: fingerprintOf(stored.keyId),
+    };
     const row = keys.find((candidate) => candidate.key_id === stored.keyId);
     if (!row) {
         const waiting = rows(raw.requests).some((request) => request.key_id === stored.keyId);
@@ -483,6 +517,7 @@ export function readPasskeyView(
     }
     if (row.revoked_at != null || row.kind !== "passkey") return { ...base, phase: "none", gone: "removed" };
     if (typeof row.name === "string" && row.name) key.name = row.name;
+    if (validCredentialId(row.credential_id)) key.credentialId = row.credential_id;
     if (row.suspended_at != null) return { ...base, phase: "suspended", key };
     if (row.device_id === deviceId) return { ...base, phase: "ready", key };
     const asked = rows(raw.attach_requests).some(
@@ -521,7 +556,9 @@ export function passkeyStateChanged(code: string | undefined, reason: unknown): 
 export function passkeyFailureMessage(error: unknown): string | undefined {
     if (error instanceof PasskeyCancelled) return "The passkey prompt was closed, so nothing was sent.";
     if (error instanceof DOMException) {
-        if (error.name === "InvalidStateError") return "This authenticator already holds a passkey for this account.";
+        if (error.name === "InvalidStateError") {
+            return "This authenticator already holds a passkey for this account. Use that one instead.";
+        }
         if (error.name === "SecurityError") return "This browser won't use a passkey on this page.";
         return "Your browser couldn't use the passkey. Try again, or approve on your iPhone or Mac.";
     }
