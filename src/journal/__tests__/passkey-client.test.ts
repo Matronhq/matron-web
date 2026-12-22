@@ -335,13 +335,11 @@ describe("adding and removing", () => {
         localStorage.clear();
         credentials.create.mockResolvedValue({ response: { attestationObject: attestationObject() } });
         const api = fakeApi({
-            approvalKeys: jest
-                .fn()
-                .mockImplementation(async () =>
-                    keysAnswer({
-                        requests: [{ id: "kr_1", key_id: readStoredPasskey(SESSION)?.keyId, kind: "passkey" }],
-                    }),
-                ),
+            approvalKeys: jest.fn().mockImplementation(async () =>
+                keysAnswer({
+                    requests: [{ id: "kr_1", key_id: readStoredPasskey(SESSION)?.keyId, kind: "passkey" }],
+                }),
+            ),
         });
         const client = clientWith(api, { passkey: { ...READY, phase: "none", key: undefined } });
         expect(await client.enrolPasskey("  Work laptop  ")).toBe(true);
