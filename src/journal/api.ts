@@ -1061,6 +1061,48 @@ export class JournalApi {
         return this.json<unknown>("/approval-keys");
     }
 
+    /** POST /approvals/nonce — a single-use nonce for one signed statement, good for five minutes. */
+    public approvalNonce(): Promise<{ nonce: string; expires_at: number }> {
+        return this.json<{ nonce: string; expires_at: number }>("/approvals/nonce", { method: "POST" });
+    }
+
+    /**
+     * POST /approval-keys/requests with `kind: 'passkey'` — asks for a passkey made in this browser
+     * to be enrolled. An approval key on a phone or Mac has to approve the request.
+     */
+    public requestPasskey(body: {
+        public_key: string;
+        name: string;
+        credential_id: string;
+        rp_id: string;
+        origin: string;
+        synced: boolean;
+    }): Promise<{ id: string }> {
+        return this.json<{ id: string }>("/approval-keys/requests", {
+            method: "POST",
+            body: { ...body, kind: "passkey" },
+        });
+    }
+
+    /**
+     * POST /approval-keys/attach — the passkey's own proof that it is here, after a new sign-in.
+     * The journal answers with an `attach_request` when a phone or Mac must approve the move first.
+     */
+    public attachApprovalKey(approval: object): Promise<{ attach_request?: { id?: string } }> {
+        return this.json<{ attach_request?: { id?: string } }>("/approval-keys/attach", {
+            method: "POST",
+            body: { approval },
+        });
+    }
+
+    /** POST /approval-keys/:key_id/revoke — removes a key, with a signed approval. */
+    public revokeApprovalKey(keyId: string, approval: object): Promise<unknown> {
+        return this.json<unknown>(`/approval-keys/${encodeURIComponent(keyId)}/revoke`, {
+            method: "POST",
+            body: { approval },
+        });
+    }
+
     /** PUT /coordinator {consent} — the Coordinator consent-approval switch. Unvalidated `{convo_id, consent}`. */
     public async putCoordinatorConsent(consent: boolean): Promise<unknown> {
         return this.json<unknown>("/coordinator", { method: "PUT", body: { consent } });

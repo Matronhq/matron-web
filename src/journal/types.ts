@@ -7,6 +7,7 @@ Please see LICENSE files in the repository root for full details.
 
 import type { Contact } from "./contacts";
 import type { CoordinatorDecision } from "./coordinator-consent";
+import type { PasskeyView } from "./passkeys";
 import type { Routine } from "./routines";
 
 export const MESSAGE_EVENT_TYPES = new Set([
@@ -899,6 +900,15 @@ export interface ClientState {
     /** Set when a read of the approval-key state failed. Only meaningful while `approvalKeyLock` is
      *  undefined; once the state is known it is not shown, and a later answer does not clear it. */
     approvalKeysError?: string;
+    /** This browser's passkey for approvals, from the same read. Undefined = not known yet. */
+    passkey?: PasskeyView;
+    /** Set while a passkey step is running (the browser's prompt is up, or a request is being sent). */
+    passkeyBusy?: boolean;
+    /** The last passkey step that failed, in words. */
+    passkeyError?: string;
+    /** Items whose box checks approvals itself: the journal refused a passkey tap there, so their
+     *  buttons go back to "approve on your iPhone or Mac". */
+    passkeyRefusedItems?: ReadonlySet<string>;
     /** The user's Coordinator conversation (GET/PUT /coordinator `convo_id`, `hello_ok`
      *  `coordinator_convo_id`). Undefined = not known yet; null = none set. */
     coordinatorConvoId?: string | null;
@@ -1336,6 +1346,8 @@ export interface TrackerCommentWrite {
     action?: string;
     selected?: string[];
     reply_to?: string;
+    /** The signed approval of a tap on a question that needs the approval key. */
+    approval?: object;
 }
 
 /** `POST /items` body: a new item filed into the conversation `convo_id`. */

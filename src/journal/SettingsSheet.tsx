@@ -38,6 +38,7 @@ import { usePinSuccessorHint } from "./pin-successor-hint";
 import type { MatronJournalClient } from "./client";
 import { UsersSettings } from "./AccountEmail";
 import { DevicesSettings } from "./DevicesSettings";
+import { PasskeySettings } from "./PasskeySettings";
 import { PeopleSettings } from "./PeopleSettings";
 import { SecuritySettings } from "./TwoFactor";
 import {
@@ -994,6 +995,7 @@ export function SettingsSheet({
                     </div>
                 </section>
                 <SecuritySettings client={client} onPasswordChanged={() => setDevicesRevision((n) => n + 1)} />
+                <PasskeySettings client={client} />
                 <DevicesSettings client={client} session={session} revision={devicesRevision} />
                 <PeopleSettings client={client} session={session} />
                 <UsersSettings client={client} />
