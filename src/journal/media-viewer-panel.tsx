@@ -9,7 +9,6 @@ Please see LICENSE files in the repository root for full details.
 // Its own chunk: it loads the first time a viewer opens.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { MatronJournalClient } from "./client";
 import {
     AudioFileIcon,
     ChevronLeftIcon,
@@ -20,6 +19,7 @@ import {
     FitIcon,
     PdfFileIcon,
     ResetIcon,
+    TrashIcon,
     VideoFileIcon,
     ZoomInIcon,
     ZoomOutIcon,
@@ -29,6 +29,7 @@ import {
     errorText,
     formatMediaSize,
     type MediaItem,
+    type MediaUrlSource,
     mediaTypeLabel,
     useObjectUrl,
     useRenderableObjectUrl,
@@ -228,7 +229,7 @@ function ZoomControls({ api, percent }: { api: ZoomApi; percent: number }): Reac
 // ---------------------------------------------------------------------------------------
 
 interface BodyProps {
-    client: MatronJournalClient;
+    client: MediaUrlSource;
     item: MediaItem;
     registerZoom: (api: ZoomApi | null) => void;
     registerPage: (api: PageApi | null) => void;
@@ -583,7 +584,7 @@ function ThumbGlyph({ item, className }: { item: MediaItem; className?: string }
 
 // useRenderableObjectUrl, not the raw blob: an SVG's fetched bytes carry no image type, and it
 // paints from a data: URL just as the full-size view does.
-function LoadedThumbImage({ client, item }: { client: MatronJournalClient; item: MediaItem }): React.ReactElement {
+function LoadedThumbImage({ client, item }: { client: MediaUrlSource; item: MediaItem }): React.ReactElement {
     const { url } = useRenderableObjectUrl(client, item);
     return url ? <img className="mj_MediaViewer_thumbImg" src={url} alt="" /> : <FileIcon aria-hidden />;
 }
@@ -591,7 +592,7 @@ function LoadedThumbImage({ client, item }: { client: MatronJournalClient; item:
 // The journal serves no thumbnail variant — a thumb paints the full-resolution blob. Fetch it
 // only once the tile has actually scrolled into view, or opening the viewer in an image-heavy
 // conversation downloads every blob in the strip up front just to draw 38px tiles.
-function ThumbImage({ client, item }: { client: MatronJournalClient; item: MediaItem }): React.ReactElement {
+function ThumbImage({ client, item }: { client: MediaUrlSource; item: MediaItem }): React.ReactElement {
     const holderRef = useRef<HTMLSpanElement>(null);
     const [visible, setVisible] = useState(false);
     useEffect(() => {
@@ -622,11 +623,13 @@ function ThumbStrip({
     items,
     activeIndex,
     onSelect,
+    label,
 }: {
-    client: MatronJournalClient;
+    client: MediaUrlSource;
     items: MediaItem[];
     activeIndex: number;
     onSelect: (index: number) => void;
+    label: string;
 }): React.ReactElement {
     const stripRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -635,7 +638,7 @@ function ThumbStrip({
             ?.scrollIntoView({ block: "nearest", inline: "center" });
     }, [activeIndex]);
     return (
-        <div className="mj_MediaViewer_thumbs" ref={stripRef} role="tablist" aria-label="Media in this conversation">
+        <div className="mj_MediaViewer_thumbs" ref={stripRef} role="tablist" aria-label={label}>
             {items.map((item, index) => {
                 const active = index === activeIndex;
                 const showImage = !item.expired && (item.kind === "raster" || item.kind === "svg");
@@ -668,17 +671,43 @@ export function MediaViewer({
     initialMediaId,
     opener,
     onClose,
+    onRemove,
+    canDownload = true,
+    onShow,
+    stripLabel = "Media in this conversation",
 }: {
-    client: MatronJournalClient;
+    client: MediaUrlSource;
     items: MediaItem[];
     initialMediaId: string;
     opener: HTMLElement | null;
     onClose: () => void;
+    /**
+     * Set when the items are files waiting in the composer, not sent ones: the header then offers
+     * Remove (take the shown file out of the message) where Download would be. There is nothing to
+     * download of a file that is still on this device. The caller closes the viewer.
+     */
+    onRemove?: (item: MediaItem) => void;
+    /** False for files that have not been sent: there is nothing to download of one. */
+    canDownload?: boolean;
+    /** Told which item is on screen, at open and on every step. */
+    onShow?: (item: MediaItem) => void;
+    /** What the thumbnail strip holds, for assistive tech. */
+    stripLabel?: string;
 }): React.ReactElement | null {
-    const [index, setIndex] = useState(() => {
-        const found = items.findIndex((item) => item.mediaId === initialMediaId);
-        return found === -1 ? 0 : found;
-    });
+    // The shown item is remembered by position and id. The position is trusted while it still
+    // holds that id, because a list can hold the same media more than once. When items before it
+    // leave the list (a staged picture that has been sent) it is found again by id; if it has left
+    // itself, the one now in its place shows.
+    const [shown, setShown] = useState(() => ({
+        index: Math.max(
+            0,
+            items.findIndex((candidate) => candidate.mediaId === initialMediaId),
+        ),
+        mediaId: initialMediaId,
+    }));
+    const moved = items[shown.index]?.mediaId === shown.mediaId ? shown.index : -1;
+    const found = moved === -1 ? items.findIndex((candidate) => candidate.mediaId === shown.mediaId) : moved;
+    const index = found === -1 ? shown.index : found;
     const cardRef = useRef<HTMLDivElement>(null);
     const closeRef = useRef<HTMLButtonElement>(null);
     const liveRef = useRef<HTMLDivElement>(null);
@@ -687,6 +716,13 @@ export function MediaViewer({
 
     const safeIndex = Math.min(index, Math.max(0, items.length - 1));
     const item = items[safeIndex];
+    const shownMediaId = item?.mediaId;
+    const onShowRef = useRef(onShow);
+    onShowRef.current = onShow;
+    useEffect(() => {
+        const shown = items.find((candidate) => candidate.mediaId === shownMediaId);
+        if (shown) onShowRef.current?.(shown);
+    }, [shownMediaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const announce = useCallback((message: string): void => {
         if (liveRef.current) liveRef.current.textContent = message;
@@ -701,18 +737,23 @@ export function MediaViewer({
 
     const goTo = useCallback(
         (next: number): void => {
-            setIndex(() => Math.min(items.length - 1, Math.max(0, next)));
+            const index = Math.min(items.length - 1, Math.max(0, next));
+            if (items[index]) setShown({ index, mediaId: items[index].mediaId });
         },
-        [items.length],
+        [items],
     );
 
     // Focus the close button on open; restore focus to the opener on close.
+    // The opener is read when the viewer closes: a caller may name a different one while it is open
+    // (the tray, once the thumbnail that opened it has gone).
+    const openerRef = useRef(opener);
+    openerRef.current = opener;
     useEffect(() => {
         closeRef.current?.focus();
         return () => {
-            if (opener?.isConnected) opener.focus();
+            if (openerRef.current?.isConnected) openerRef.current.focus();
         };
-    }, [opener]);
+    }, []);
 
     // Announce item changes for screen readers.
     useEffect(() => {
@@ -788,7 +829,20 @@ export function MediaViewer({
                     </span>
                     {meta && <span className="mj_MediaViewer_meta">{meta}</span>}
                     <span className="mj_MediaViewer_headerSpacer" />
-                    {!item.expired && <DownloadLink client={client} item={item} />}
+                    {onRemove ? (
+                        <button
+                            type="button"
+                            className="mj_MediaViewer_download mj_MediaViewer_remove"
+                            aria-label={`Remove ${item.filename || "attachment"} from the message`}
+                            title="Remove from the message"
+                            onClick={() => onRemove(item)}
+                        >
+                            <TrashIcon aria-hidden />
+                            <span>Remove</span>
+                        </button>
+                    ) : (
+                        canDownload && !item.expired && <DownloadLink client={client} item={item} />
+                    )}
                     <button
                         ref={closeRef}
                         type="button"
@@ -836,7 +890,13 @@ export function MediaViewer({
                 {item.caption && <div className="mj_MediaViewer_caption">{item.caption}</div>}
 
                 {items.length > 1 && (
-                    <ThumbStrip client={client} items={items} activeIndex={safeIndex} onSelect={goTo} />
+                    <ThumbStrip
+                        client={client}
+                        items={items}
+                        activeIndex={safeIndex}
+                        onSelect={goTo}
+                        label={stripLabel}
+                    />
                 )}
 
                 <div ref={liveRef} className="mj_MediaViewer_live" aria-live="polite" aria-atomic="true" />
@@ -847,7 +907,7 @@ export function MediaViewer({
 
 // Download always goes through the cached blob: URL, never a same-origin /media/:id href
 // (guardrail). Rendered in the header so every type — including download-only — can save.
-function DownloadLink({ client, item }: { client: MatronJournalClient; item: MediaItem }): React.ReactElement | null {
+function DownloadLink({ client, item }: { client: MediaUrlSource; item: MediaItem }): React.ReactElement | null {
     const { url, loading, expired } = useObjectUrl(client, item.mediaId);
     // Nothing to download once the server has reaped the blob.
     if (expired) return null;

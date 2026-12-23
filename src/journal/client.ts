@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import { newestSeq } from "./stay-reading";
 import {
     JOURNAL_ATTACHMENTS_MAX,
     JOURNAL_BODY_MAX,
@@ -33,6 +34,26 @@ import {
 } from "./coordinator-consent";
 import { JournalDatabase } from "./database";
 import {
+    accountStatement,
+    createPasskey,
+    keyIdOf,
+    passkeyAnswers,
+    passkeyFailureMessage,
+    passkeyStateChanged,
+    readPasskeyView,
+    readStoredPasskey,
+    signWithPasskey,
+    tapStatement,
+    toBase64Url,
+    writeStoredPasskey,
+    fingerprintOf,
+    type PasskeyApproval,
+    type PasskeyPhase,
+    type PasskeyView,
+    type StoredPasskey,
+    type TapTarget,
+} from "./passkeys";
+import {
     parseRoutine,
     parseRoutineList,
     type Routine,
@@ -46,6 +67,7 @@ import {
     sortRoutines,
 } from "./routines";
 import { newestOwnMessageSeq } from "./jump-to-message";
+import { VoiceNoteLookups } from "./voice-note-lookups";
 import { othersLinkMessage, parseOwnTrackerUrl, parseTrackerLinkPath, type TrackerLinkPath } from "./link-path";
 import {
     DEFAULT_PIN_LIMIT,
@@ -80,6 +102,7 @@ import { mergeSessionStatus } from "./status";
 import { appendFeedPage, kindsWithMore } from "./tracker/projectActivity";
 import { CHAT_TASKS_DONE_FETCH, chatTaskSections, planTaskMove } from "./tracker/chat-tasks";
 import { doneSortKey, inDone } from "./tracker/format";
+import { validContext, validMissions, validProjects } from "./tracker/list-validation";
 import {
     asNumber,
     buildSidebarIndex,
@@ -118,7 +141,6 @@ import {
     type NewSessionOffer,
     type PendingMessage,
     type Project,
-    type ProjectLaunchApprovalWrite,
     type RecentFolder,
     rendersAsTopLevelRow,
     type RpcReply,
@@ -507,6 +529,7 @@ function blankState(): ClientState {
         dragActive: false,
         composerAttachments: {},
         sendTick: 0,
+        sendAfterSeq: -Infinity,
     };
 }
 
@@ -603,10 +626,14 @@ function stagedUploadError(error: unknown): string {
 
 function abortPromise(signal: AbortSignal): Promise<never> {
     return new Promise((_, reject) => {
-        const rejectAbort = (): void => reject(new DOMException("The upload timed out.", "AbortError"));
+        const rejectAbort = (): void => reject(new DOMException("The request timed out.", "AbortError"));
         if (signal.aborted) rejectAbort();
         else signal.addEventListener("abort", rejectAbort, { once: true });
     });
+}
+
+function abortableRequest<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
+    return signal ? Promise.race([request, abortPromise(signal)]) : request;
 }
 
 /** A recorded voice note as a file: `voice-note.<ext>`, the extension following the recorder's mime. */
@@ -684,6 +711,10 @@ export class MatronJournalClient {
     private readonly retiredStreamRefs = new Set<string>();
     private readonly mediaUrls = new Map<string, string>();
     private readonly mediaUrlRequests = new Map<string, Promise<string>>();
+    /** The journal's words for voice notes whose bridge copy is not in the timeline. */
+    public readonly voiceNoteLookups = new VoiceNoteLookups((mediaId, waitSeconds) =>
+        this.api ? this.api.mediaTranscript(mediaId, waitSeconds) : Promise.reject(new Error("Not signed in")),
+    );
     // Blob ids the server answered 404 for: reaped, permanently. Never re-requested.
     private readonly expiredMedia = new Set<string>();
     private readonly readHighWater = new Map<string, number>();
@@ -713,8 +744,20 @@ export class MatronJournalClient {
     // Merged over the walk's result when it publishes, so a page fetched before the write cannot
     // put a closed notice back in For you.
     private inboxPendingWrites = new Map<string, TrackerItem>();
-    private trackerMissionsGen = 0;
-    private trackerProjectsGen = 0;
+    #trackerMissionsGen = 0;
+    #foregroundMissionsGen = 0;
+    #trackerProjectsGen = 0;
+    #publishedMissionsGen = 0;
+    #publishedProjectsGen = 0;
+    #inboxContextTimer?: number;
+    #inboxContextGen = 0;
+    #inboxContextWanted = false;
+    // A regular list read can seed the chooser only if it started after the last context
+    // invalidation (including view entry or reconnect). Otherwise fetch a fresh list.
+    #inboxMissionsGen = -1;
+    #inboxProjectsGen = -1;
+    #inboxContextAbort?: AbortController;
+    #inboxReconnectRead?: Promise<Mission[] | undefined>;
     private conversationMissionsGen = 0;
     // The last missions fetched per conversation, so returning to one shows its chip at once
     // (and the header does not jump) while the fresh fetch runs. Cleared with the session.
@@ -726,14 +769,6 @@ export class MatronJournalClient {
     // reconnect replay; `left` then `current_changed`) costs one GET.
     private conversationMissionsRefetchTimer?: number;
     private trackerProjectGen = 0;
-    private trackerProjectInvalidations?: Set<string>;
-    private scheduledProject?: {
-        num: number;
-        api: JournalApi;
-        gen: number;
-        loading: Promise<void>;
-        finish: (replacement?: Promise<void>) => void;
-    };
     // Pending marker-driven inbox refetch. A burst of `item` markers (a reconnect replay, a batch of
     // agent writes) coalesces into ONE inbox walk instead of one per marker.
     private trackerInboxRefetchTimer?: number;
@@ -1104,6 +1139,9 @@ export class MatronJournalClient {
         this.database?.close();
         this.database = undefined;
         this.api = undefined;
+        window.clearTimeout(this.passkeyTimer);
+        this.passkeyTimer = undefined;
+        this.passkeyUser = undefined;
         this.coordinatorConsentConfirmed = undefined;
         this.coordinatorTransferConfirmed = undefined;
         // A write still pending from this session must not hold up the next session's writes.
@@ -1126,6 +1164,7 @@ export class MatronJournalClient {
         for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
         this.mediaUrls.clear();
         this.expiredMedia.clear();
+        this.voiceNoteLookups.clear();
         this.startIntents = startedSessionIntents();
         this.newVerdictPending.clear();
         // The archived-conversations key is deliberately left in place: it is a per-device
@@ -2062,7 +2101,7 @@ export class MatronJournalClient {
         // message is durably queued) rather than gating it behind the async refresh below.
         if (this.state.selectedConversationId === conversationId) {
             try {
-                this.patch({ sendTick: this.state.sendTick + 1 });
+                this.bumpSendTick();
             } catch (error) {
                 console.warn("matron: post-send state update failed", error);
             }
@@ -2084,7 +2123,7 @@ export class MatronJournalClient {
         return true;
     }
 
-    private buildPendingAttachment(file: File, convoId: string, caption?: string): PendingMessage {
+    private buildPendingAttachment(file: File, convoId: string, caption?: string, voiceNote = false): PendingMessage {
         return {
             localId: crypto.randomUUID(),
             convoId,
@@ -2096,6 +2135,7 @@ export class MatronJournalClient {
             contentType: file.type || "application/octet-stream",
             blobRef: null,
             attachState: "uploading",
+            ...(!voiceNote && file.type.startsWith("audio/") ? { asFile: true } : {}),
             ...(caption ? { caption } : {}),
         };
     }
@@ -2151,6 +2191,11 @@ export class MatronJournalClient {
         }
     }
 
+    /** A send happened: the timeline's signal to follow it, with the tail as it stood then. */
+    private bumpSendTick(): void {
+        this.patch({ sendTick: this.state.sendTick + 1, sendAfterSeq: newestSeq(this.state.events) });
+    }
+
     /**
      * `"sent"` means the attachment was durably persisted to the outbox and its upload was dispatched,
      * not that delivery was confirmed. Later upload failures resolve here and surface through the
@@ -2161,6 +2206,7 @@ export class MatronJournalClient {
         convoId: string,
         caption?: string,
         sessionGen = this.sessionGen,
+        voiceNote = false,
     ): Promise<"sent" | "persisted-terminal" | "persist-failed" | "skipped"> {
         if (sessionGen !== this.sessionGen) return "skipped";
         const gen = sessionGen;
@@ -2169,10 +2215,19 @@ export class MatronJournalClient {
         if (!api || !db) return "skipped";
         if (this.isChildConvo(convoId)) return "skipped";
         const owner = { gen, api, db };
-        const message = this.buildPendingAttachment(file, convoId, caption);
+        const message = this.buildPendingAttachment(file, convoId, caption, voiceNote);
         const persistOutcome = await this.persistPendingAttachment(message, file, db, gen);
         if (persistOutcome.kind === "persisted-terminal") return "persisted-terminal";
         if (persistOutcome.kind === "persist-failed") return "persist-failed";
+        // A voice note is a send once it is in the outbox, as a typed message is. A listener that
+        // throws must not keep its upload from starting.
+        if (voiceNote && this.state.selectedConversationId === convoId) {
+            try {
+                this.bumpSendTick();
+            } catch (error) {
+                console.warn("matron: post-send state update failed", error);
+            }
+        }
         const optimisticRefresh = this.refreshSelectedConversation(convoId, db, gen).catch(() => undefined);
         await Promise.all([optimisticRefresh, this.runPendingUpload(message, file, owner)]);
         return "sent";
@@ -2193,7 +2248,19 @@ export class MatronJournalClient {
         if (!cid || this.isChildConvo(cid) || this.state.archivedIds.has(cid)) return "skipped";
         if (blob.size === 0) return "skipped";
 
-        return await this.sendAttachment(voiceNoteFile(blob), cid, caption?.trim() || undefined, sessionGen);
+        return await this.sendAttachment(voiceNoteFile(blob), cid, caption?.trim() || undefined, sessionGen, true);
+    }
+
+    /**
+     * A file held only in memory: the outbox keeps no bytes, so until its upload is saved with a
+     * blob reference (or the user dismisses it), a reload would lose it. Covers uploads in progress,
+     * failed uploads and saves, and a Retry still writing to the outbox.
+     */
+    public hasUnsavedAttachments(): boolean {
+        for (const localId of this.pendingFiles.keys()) {
+            if (!this.dismissedAttachments.has(localId)) return true;
+        }
+        return false;
     }
 
     public async retryAttachment(localId: string): Promise<void> {
@@ -2223,7 +2290,7 @@ export class MatronJournalClient {
                     return;
                 }
                 if (this.state.selectedConversationId === message.convoId) {
-                    this.patch({ sendTick: this.state.sendTick + 1 });
+                    this.bumpSendTick();
                 }
 
                 if (
@@ -2325,6 +2392,7 @@ export class MatronJournalClient {
             content_type: message.contentType,
             size: message.size,
             local_id: message.localId,
+            ...(message.asFile === true ? { as_file: true } : {}),
             ...(message.caption ? { caption: message.caption } : {}),
             // Absent for a lone attachment, so its frame is exactly what an older bridge expects.
             ...(message.batch
@@ -2479,7 +2547,6 @@ export class MatronJournalClient {
                 planned.has(item.id) ? { ...item, state: "queued", progress: undefined, error: undefined } : item,
             ),
         );
-        if (this.state.selectedConversationId === convoId) this.patch({ sendTick: this.state.sendTick + 1 });
 
         const owner: AttachmentOwner = { gen, api, db };
         try {
@@ -2548,6 +2615,11 @@ export class MatronJournalClient {
             const message = this.buildPendingAttachment(step.file, convoId, index === 0 ? text : undefined);
             message.blobRef = mediaId;
             if (step.batch) message.batch = step.batch;
+            // A send happened once the first file has uploaded, not when its upload starts: an upload
+            // that fails sends nothing.
+            if (index === 0 && this.state.selectedConversationId === convoId) {
+                this.bumpSendTick();
+            }
             // Out of the tray as it joins the timeline, so the two never show the same file.
             this.setTray(
                 convoId,
@@ -2833,6 +2905,7 @@ export class MatronJournalClient {
         // not yet landed is withdrawn, or returning to the conversation would flash a jump the
         // user has since left.
         this.focusToken += 1;
+        if (view === "inbox" && (!prev?.open || prev.view !== view)) this.#invalidateInboxContext();
         this.patch({ trackerView: next, ...(this.state.focusTarget ? { focusTarget: undefined } : {}) });
         this.sendViewing();
     }
@@ -3398,10 +3471,12 @@ export class MatronJournalClient {
         const stale = (): boolean => this.api !== api || this.approvalKeysSeq !== seq;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                const lock = parseApprovalKeyLock(await api.approvalKeys());
+                const raw = await api.approvalKeys();
+                const lock = parseApprovalKeyLock(raw);
                 if (stale()) return;
                 if (lock !== undefined) {
                     this.patch({ approvalKeyLock: lock });
+                    this.applyPasskeyView(raw);
                     return;
                 }
             } catch (error) {
@@ -3413,6 +3488,293 @@ export class MatronJournalClient {
             }
         }
         this.patch({ approvalKeysError: "Couldn't check approval keys." });
+        // A read that failed while a phone or Mac approval is awaited is tried again.
+        this.watchPasskey();
+    }
+
+    // ── Passkeys: this browser's own approval key ────────────────────────────────────────────
+    // A passkey signs taps on questions that need the approval key, where the journal checks the
+    // tap itself. It exists only once an approval key on a phone or Mac has approved it, and after
+    // every new sign-in that key approves its use again. See passkeys.ts.
+
+    private passkeyTimer?: number;
+    // The account's name as the journal has it (statements must name it exactly), per session.
+    private passkeyUser?: { api: JournalApi; name: Promise<string> };
+
+    /** How often the key list is read again while a phone or Mac approval is awaited. */
+    private static readonly PASSKEY_POLL_MS = 2500;
+
+    /** Reads this browser's passkey out of a GET /approval-keys answer. */
+    private applyPasskeyView(raw: unknown): void {
+        const session = this.state.session;
+        if (!session) return;
+        const stored = readStoredPasskey(session);
+        const view = readPasskeyView(raw, stored, session.deviceId);
+        if (!view) return;
+        if (view.gone) {
+            writeStoredPasskey(session, undefined);
+            this.patch({
+                passkey: view,
+                passkeyError:
+                    view.gone === "expired"
+                        ? "The request to add this browser's passkey ran out before it was approved. Add it again."
+                        : "This browser's passkey was removed from your account.",
+            });
+        } else {
+            // Enrolled now: the request it waited on is done with.
+            if (stored?.requestId && view.phase !== "awaiting_enrol") {
+                writeStoredPasskey(session, { keyId: stored.keyId, name: stored.name });
+            }
+            this.patch({ passkey: view });
+        }
+        this.watchPasskey();
+    }
+
+    /** While a phone or Mac has yet to approve, reads the key list again shortly. */
+    private watchPasskey(): void {
+        window.clearTimeout(this.passkeyTimer);
+        this.passkeyTimer = undefined;
+        const phase = this.state.passkey?.phase;
+        if (!this.api || (phase !== "awaiting_enrol" && phase !== "awaiting_attach")) return;
+        this.passkeyTimer = window.setTimeout(() => {
+            this.passkeyTimer = undefined;
+            void this.loadApprovalKeys();
+        }, MatronJournalClient.PASSKEY_POLL_MS);
+    }
+
+    private passkeyUserName(api: JournalApi): Promise<string> {
+        if (this.passkeyUser?.api !== api) {
+            const name = api.me().then((me) => me.user.name);
+            this.passkeyUser = { api, name };
+            // A failed read is not kept: the next step asks again.
+            name.catch(() => {
+                if (this.passkeyUser?.name === name) this.passkeyUser = undefined;
+            });
+        }
+        return this.passkeyUser.name;
+    }
+
+    /**
+     * One signed `account` statement from this browser's passkey: a fresh nonce, the statement,
+     * then the browser's passkey prompt. Throws when there is no usable passkey.
+     */
+    private async signPasskeyAccount(
+        api: JournalApi,
+        stored: StoredPasskey,
+        subject: Record<string, string>,
+    ): Promise<PasskeyApproval> {
+        const journal = this.state.passkey?.journal;
+        if (!journal) throw new Error("This server isn't set up for passkeys.");
+        const user = await this.passkeyUserName(api);
+        const { nonce } = await api.approvalNonce();
+        const statement = accountStatement(
+            { journal, user, keyId: stored.keyId, nonce, signedAt: Date.now() },
+            subject,
+        );
+        return signWithPasskey(this.passkeyCredential(stored), statement);
+    }
+
+    /**
+     * Which credential signs for this browser's passkey: the one the journal has on record for that
+     * key, never one remembered here, so the assertion always comes from the key the statement names.
+     */
+    private passkeyCredential(stored: StoredPasskey): string {
+        const key = this.state.passkey?.key;
+        if (!key?.credentialId || key.keyId !== stored.keyId) {
+            throw new Error("This server didn't say which passkey to use. Reload and try again.");
+        }
+        return key.credentialId;
+    }
+
+    /** Runs one passkey step from Settings or a prompt: busy while it runs, its failure in words. */
+    private async passkeyStep(step: (api: JournalApi, session: Session) => Promise<void>): Promise<boolean> {
+        const api = this.api;
+        const session = this.state.session;
+        if (!api || !session || this.state.passkeyBusy) return false;
+        this.patch({ passkeyBusy: true, passkeyError: undefined });
+        try {
+            await step(api, session);
+            if (this.api === api) this.patch({ passkeyBusy: false });
+            return true;
+        } catch (error) {
+            if (this.api !== api) return false;
+            const code = error instanceof JournalApiError ? error.code : undefined;
+            this.patch({ passkeyBusy: false, passkeyError: passkeyFailureMessage(error) ?? errorMessage(error) });
+            if (passkeyStateChanged(code, error instanceof JournalApiError ? error.body?.reason : undefined)) {
+                void this.loadApprovalKeys();
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Makes a passkey in this browser and asks the journal to enrol it. The journal only does so
+     * once an approval key on a phone or Mac approves the request, so this ends in "waiting": the
+     * key list is read again until the passkey appears. The relying-party id and origin sent are
+     * this page's own; the journal refuses an origin it was not configured with.
+     */
+    public enrolPasskey(name: string): Promise<boolean> {
+        return this.passkeyStep(async (api, session) => {
+            const label = name.trim().slice(0, 40);
+            if (!label) throw new Error("Give the passkey a name.");
+            const view = this.state.passkey;
+            if (!view?.offered) throw new Error("This server isn't set up for passkeys.");
+            const made = await createPasskey(session.username, view.siteCredentials);
+            const keyId = await keyIdOf(made.publicKey);
+            const request = await api.requestPasskey({
+                public_key: toBase64Url(made.publicKey),
+                name: label,
+                credential_id: toBase64Url(made.credentialId),
+                rp_id: window.location.hostname,
+                origin: window.location.origin,
+                synced: made.backupEligible,
+            });
+            if (this.api !== api) return;
+            writeStoredPasskey(session, { keyId, name: label, requestId: request.id });
+            // The journal took the request: that is the state now, whether or not the read below
+            // gets through. A read sent before the request existed would say the passkey is gone.
+            this.setPasskeyPhase("awaiting_enrol", { keyId, name: label, fingerprint: fingerprintOf(keyId) });
+            await this.loadApprovalKeys();
+        });
+    }
+
+    /**
+     * Uses a passkey the account already has for this site, held by an authenticator this browser
+     * can reach: a synced passkey, or this browser's own after its storage was cleared. Nothing is
+     * signed here; it is then set up on this sign-in like any other.
+     */
+    public usePasskey(keyId: string): void {
+        const session = this.state.session;
+        const found = this.state.passkey?.existing?.find((candidate) => candidate.keyId === keyId);
+        if (!session || !found || this.state.passkeyBusy || readStoredPasskey(session)) return;
+        writeStoredPasskey(session, { keyId, name: found.name });
+        this.patch({ passkeyError: undefined });
+        // Chosen: it shows as this browser's at once, to be set up on this sign-in. The read below
+        // corrects that if the passkey is already here, or gone.
+        this.setPasskeyPhase("needs_attach", found);
+        void this.loadApprovalKeys();
+    }
+
+    /** What a step just changed, shown at once; the key list read after it confirms or corrects it. */
+    private setPasskeyPhase(phase: PasskeyPhase, key?: NonNullable<PasskeyView["key"]>): void {
+        const view = this.state.passkey;
+        if (!view) return;
+        this.approvalKeysSeq += 1; // newer than any read still in flight
+        this.patch({ passkey: { ...view, phase, key, existing: undefined, gone: undefined } });
+        this.watchPasskey();
+    }
+
+    /**
+     * After a new sign-in: proves to the journal that the passkey is in this browser, which it must
+     * do before it signs anything else. A sign-in the passkey has not been used on needs a phone
+     * or Mac to approve the move as well; the key list is then read again until it has.
+     */
+    public attachPasskey(): Promise<boolean> {
+        return this.passkeyStep(async (api, session) => {
+            const stored = readStoredPasskey(session);
+            const key = this.state.passkey?.key;
+            if (!stored || !key || this.state.passkey?.phase !== "needs_attach") return;
+            const approval = await this.signPasskeyAccount(api, stored, { op: "attach_key", key_id: stored.keyId });
+            const answer = await api.attachApprovalKey(approval);
+            if (this.api !== api) return;
+            // The journal either moved the passkey here or asked a phone or Mac to approve the move.
+            this.setPasskeyPhase(answer?.attach_request ? "awaiting_attach" : "ready", key);
+            await this.loadApprovalKeys();
+        });
+    }
+
+    /** Removes this browser's passkey from the account, signed by the passkey itself. */
+    public removePasskey(): Promise<boolean> {
+        return this.passkeyStep(async (api, session) => {
+            const stored = readStoredPasskey(session);
+            if (!stored || this.state.passkey?.phase !== "ready") return;
+            const approval = await this.signPasskeyAccount(api, stored, { op: "revoke_key", key_id: stored.keyId });
+            await api.revokeApprovalKey(stored.keyId, approval);
+            if (this.api !== api) return;
+            writeStoredPasskey(session, undefined);
+            // Removed: no button may still offer it, whether or not the read below gets through.
+            this.setPasskeyPhase("none");
+            await this.loadApprovalKeys();
+        });
+    }
+
+    /**
+     * Drops what this browser remembers of a passkey it cannot use: one still waiting for its first
+     * approval, or one not set up on this sign-in. Nothing is sent: a passkey that was enrolled
+     * stays on the account until it is removed on a phone or Mac.
+     */
+    public forgetPasskey(): void {
+        const session = this.state.session;
+        if (!session || this.state.passkeyBusy) return;
+        writeStoredPasskey(session, undefined);
+        this.approvalKeysSeq += 1;
+        this.patch({
+            passkeyError: undefined,
+            ...(this.state.passkey ? { passkey: { ...this.state.passkey, phase: "none", key: undefined } } : {}),
+        });
+        this.watchPasskey();
+        void this.loadApprovalKeys();
+    }
+
+    /**
+     * A tap on one of an item's buttons, or on a follow-up question's. Where the tap needs the
+     * approval key and this browser's passkey may answer it, the passkey signs it first: over the
+     * question as it is shown here, so a question that changed since is refused, never signed
+     * unread. Every other tap is sent as it always was.
+     */
+    public async tapItem(target: TapTarget, idempotencyKey: string): Promise<boolean> {
+        const { item, comment, label } = target;
+        const write: TrackerCommentWrite = comment
+            ? { action: label, reply_to: comment.id }
+            : { action: label, body: label };
+        const api = this.api;
+        const session = this.state.session;
+        const stored = session ? readStoredPasskey(session) : undefined;
+        if (!api || !stored || !passkeyAnswers(this.state, target)) {
+            return this.commentItem(item.num, write, idempotencyKey);
+        }
+        if (this.state.passkeyBusy) return false;
+        let approval: PasskeyApproval;
+        this.patch({ passkeyBusy: true });
+        try {
+            const journal = this.state.passkey?.journal;
+            if (!journal) throw new Error("This server isn't set up for passkeys.");
+            const user = await this.passkeyUserName(api);
+            const { nonce } = await api.approvalNonce();
+            const statement = await tapStatement(
+                { journal, user, keyId: stored.keyId, nonce, signedAt: Date.now() },
+                target,
+            );
+            approval = await signWithPasskey(this.passkeyCredential(stored), statement);
+        } catch (error) {
+            if (this.api === api) {
+                this.patch({ passkeyBusy: false, trackerError: passkeyFailureMessage(error) ?? errorMessage(error) });
+            }
+            return false;
+        }
+        if (this.api !== api) return false;
+        this.patch({ passkeyBusy: false });
+        const outcome = await this.postTrackerComment(item.num, { ...write, approval }, idempotencyKey, (error) =>
+            this.passkeyTapFailure(error, item),
+        );
+        if (!outcome.ok && outcome.reason !== undefined) this.patch({ trackerError: outcome.reason });
+        return outcome.ok;
+    }
+
+    /** Why the journal refused a passkey's tap, and what that changes here. */
+    private passkeyTapFailure(error: unknown, item: Pick<TrackerItem, "id" | "num">): string {
+        const code = error instanceof JournalApiError ? error.code : undefined;
+        const reason = error instanceof JournalApiError ? error.body?.reason : undefined;
+        if (code === "key_kind_not_allowed") {
+            // A policy refusal: this item is one a passkey cannot answer. Its buttons say so from now on.
+            this.patch({ passkeyRefusedItems: new Set([...(this.state.passkeyRefusedItems ?? []), item.id]) });
+        }
+        if (passkeyStateChanged(code, reason)) void this.loadApprovalKeys();
+        // The words changed under the tap: show the question as it is now.
+        if (code === "approval_invalid" && reason === "mismatch" && this.isSelectedTrackerItem(item.num)) {
+            void this.loadItem(item.num);
+        }
+        return passkeyFailureMessage(error) ?? commentFailureMessage(error);
     }
 
     /**
@@ -4355,41 +4717,167 @@ export class MatronJournalClient {
         return !!view?.open && (view.view === "inbox" || view.view === "missions");
     }
 
-    public async loadMissions(): Promise<void> {
+    public async loadMissions(signal?: AbortSignal): Promise<Mission[] | undefined> {
         const api = this.api;
         if (!api) return;
-        // Request-generation guard, matching loadInbox/loadItem/loadMission: the pane primes this on
-        // open and mission markers independently restart it, so a slower earlier request must never
-        // overwrite a newer one's result (else closed missions / obsolete counts reappear) (F2).
-        const gen = ++this.trackerMissionsGen;
+        // A newer successful list supersedes older reads, not merely a newer request: a slow
+        // retry must not suppress a usable rollup, nor may an older list overwrite a newer one.
+        const gen = ++this.#trackerMissionsGen;
+        const contextGen = this.#inboxContextGen;
         // missionsError stays until a load succeeds: a retry that stalls must not take the
         // "may be out of date" notice off a list it has not replaced yet.
-        this.patch({ trackerLoading: true, trackerError: undefined });
+        // Context reads (bounded by a signal) and inbox rail refreshes do not own the pane's status.
+        const foreground = !signal && this.state.trackerView?.view !== "inbox";
+        if (foreground) {
+            this.#foregroundMissionsGen = gen;
+            this.patch({ trackerLoading: true, trackerError: undefined });
+        }
+        const settled = foreground ? { trackerLoading: false } : {};
+        // A context read can supersede the list generation; the foreground request still owns the
+        // spinner it started and must clear it when it settles.
+        const releaseLoading = (): void => {
+            if (foreground && this.#foregroundMissionsGen === gen) this.patch(settled);
+        };
         try {
-            const { missions } = await api.missions();
-            if (this.api !== api || this.trackerMissionsGen !== gen) return;
-            this.patch({ missions, trackerLoading: false, missionsError: undefined });
+            const { missions } = await abortableRequest(api.missions(undefined, signal), signal);
+            if (!validMissions(missions)) throw new Error("Invalid missions");
+            if (this.api !== api) return;
+            signal?.throwIfAborted();
+            if (gen > this.#publishedMissionsGen) {
+                this.#publishedMissionsGen = gen;
+                // An older read still publishes for the rail, but only the newest request may mark
+                // the list reusable: a later failure must not be undone by a slower earlier success.
+                if (gen === this.#trackerMissionsGen) this.#inboxMissionsGen = contextGen;
+                this.patch({
+                    missions,
+                    missionsError: undefined,
+                    ...(gen === this.#trackerMissionsGen && settled),
+                });
+            }
+            releaseLoading();
+            // A newer count-only refresh can supersede the store write without invalidating
+            // this batch's relationship data; the context generation guards that separately.
+            return missions;
         } catch (error) {
-            if (this.api !== api || this.trackerMissionsGen !== gen) return;
+            if (this.api !== api) return;
+            if (this.#trackerMissionsGen !== gen) {
+                releaseLoading();
+                return;
+            }
+            this.#inboxMissionsGen = -1;
             const message = errorMessage(error);
             this.patch({
-                ...(this.trackerListTabShown() ? { trackerError: message } : {}),
+                ...settled,
+                ...(foreground && this.trackerListTabShown() ? { trackerError: message } : {}),
                 missionsError: message,
-                trackerLoading: false,
             });
         }
     }
 
-    public async loadProjects(): Promise<void> {
+    #invalidateInboxContext(): void {
+        ++this.#inboxContextGen;
+        this.#inboxReconnectRead = undefined;
+        if (this.state.inboxPeople !== null) this.patch({ inboxPeople: null });
+    }
+
+    public setInboxContextWanted(wanted: boolean): void {
+        this.#inboxContextWanted = wanted;
+        if (wanted && !this.state.inboxPeople && this.#inboxContextTimer === undefined)
+            void this.loadInboxContext(true);
+    }
+
+    #scheduleInboxContext(invalidate = true): void {
+        if (invalidate) this.#invalidateInboxContext();
+        if (
+            !this.#inboxContextWanted ||
+            !this.state.trackerView?.open ||
+            this.state.trackerView.view !== "inbox" ||
+            this.#inboxContextTimer !== undefined ||
+            this.#inboxContextAbort
+        )
+            return;
+        this.#inboxContextTimer = window.setTimeout(() => {
+            this.#inboxContextTimer = undefined;
+            if (this.#inboxContextWanted && this.state.trackerView?.open && this.state.trackerView.view === "inbox")
+                void this.loadInboxContext();
+        }, 250);
+    }
+
+    /** Publish a single fresh snapshot using the shared, validated tracker list loaders. */
+    public async loadInboxContext(
+        reuseLists = false,
+        missionRead?: Promise<Mission[] | undefined>,
+        projectRead?: Promise<Project[] | undefined>,
+    ): Promise<void> {
         const api = this.api;
         if (!api) return;
-        const gen = ++this.trackerProjectsGen;
+        if (this.#inboxContextAbort) return; // A dirty in-flight batch schedules one trailing refresh.
+        const gen = this.#inboxContextGen;
+        missionRead ??= this.#inboxReconnectRead;
+        this.#inboxReconnectRead = undefined;
+        window.clearTimeout(this.#inboxContextTimer);
+        this.#inboxContextTimer = undefined;
+        const abort = new AbortController();
+        this.#inboxContextAbort = abort;
+        const signal = abort.signal;
+        const timer = window.setTimeout(() => abort.abort(), 10000);
         try {
-            const { projects } = await api.projects();
-            if (this.api !== api || this.trackerProjectsGen !== gen) return;
-            this.patch({ projects, projectsError: undefined, projectsUnsupported: false });
+            // Regular list reads have their own lifetime, even when initiated for context.
+            // A failed people source must not abort a rollup or discard its regular result.
+            const [contacts, grants, rooms, sessionShares, missions, projects] = await Promise.race([
+                Promise.all([
+                    api.contacts(signal),
+                    api.grants(signal),
+                    api.personRooms(signal),
+                    api.sessionShares(signal),
+                    missionRead ??
+                        (reuseLists && this.#inboxMissionsGen === gen
+                            ? this.state.missions
+                            : this.loadMissions(AbortSignal.timeout(10000))),
+                    projectRead ??
+                        (reuseLists && this.#inboxProjectsGen === gen
+                            ? this.state.projects
+                            : this.loadProjects(AbortSignal.timeout(10000))),
+                ]),
+                abortPromise(signal),
+            ]);
+            if (this.api === api && this.#inboxContextGen === gen && !signal.aborted) {
+                const batch = missions && projects && { contacts, grants, rooms, sessionShares, missions, projects };
+                this.patch({ inboxPeople: batch && validContext(batch) ? batch : null });
+            }
+        } catch {
+            if (this.api === api && this.#inboxContextGen === gen) this.patch({ inboxPeople: null });
+        } finally {
+            window.clearTimeout(timer);
+            abort.abort();
+            if (this.#inboxContextAbort === abort) {
+                this.#inboxContextAbort = undefined;
+                // The batch was already invalidated; keep any pending reconnect read for that
+                // generation rather than invalidating it again just to queue the trailing batch.
+                if (this.api === api && this.#inboxContextGen !== gen) this.#scheduleInboxContext(false);
+            }
+        }
+    }
+
+    public async loadProjects(signal?: AbortSignal): Promise<Project[] | undefined> {
+        const api = this.api;
+        if (!api) return;
+        const gen = ++this.#trackerProjectsGen;
+        const contextGen = this.#inboxContextGen;
+        try {
+            const { projects } = await abortableRequest(api.projects(signal), signal);
+            if (!validProjects(projects)) throw new Error("Invalid projects");
+            if (this.api !== api) return;
+            signal?.throwIfAborted();
+            if (gen > this.#publishedProjectsGen) {
+                this.#publishedProjectsGen = gen;
+                if (gen === this.#trackerProjectsGen) this.#inboxProjectsGen = contextGen;
+                this.patch({ projects, projectsError: undefined, projectsUnsupported: false });
+            }
+            return projects;
         } catch (error) {
-            if (this.api !== api || this.trackerProjectsGen !== gen) return;
+            if (this.api !== api || this.#trackerProjectsGen !== gen) return;
+            this.#inboxProjectsGen = -1;
             // An older journal has no /projects: show the missions list instead of a retry that
             // can never succeed (the Mac treats this 404 as "not supported" too).
             if (error instanceof JournalApiError && error.status === 404) {
@@ -4400,51 +4888,14 @@ export class MatronJournalClient {
         }
     }
 
-    // A pane opening and socket readiness, or a write and its live notification,
-    // can arrive together. Share only reads that have not yet started. A change
-    // after the GET starts needs fresh data even if the version did not change.
-    public scheduleProjectLoad(num: number): Promise<void> {
-        const api = this.api;
-        if (!api) return Promise.resolve();
-        const queued = this.scheduledProject;
-        if (queued?.num === num && queued.api === api && queued.gen === this.trackerProjectGen) return queued.loading;
-        // Supersede the old selection now, before it can retry an invalidated deep link.
-        const gen = ++this.trackerProjectGen;
-        let finish!: (replacement?: Promise<void>) => void;
-        const loading = new Promise<void>((resolve) => (finish = resolve));
-        queued?.finish(queued.api === api && queued.num === num ? loading : undefined);
-        this.scheduledProject = { num, api, gen, loading, finish };
-        window.setTimeout(() => {
-            if (this.scheduledProject?.loading !== loading) return;
-            if (
-                this.api === api &&
-                this.trackerProjectGen === gen &&
-                this.state.trackerView?.selectedProjectId === num
-            ) {
-                void this.loadProject(num);
-            } else {
-                this.scheduledProject = undefined;
-                finish();
-            }
-        }, 50);
-        return loading;
-    }
-
     public async loadProject(id: number | string): Promise<void> {
         const api = this.api;
         if (!api) return;
         const gen = ++this.trackerProjectGen;
         const key = String(id).replace(/^#/, "");
-        const invalidations = new Set<string>();
-        this.trackerProjectInvalidations = invalidations;
         try {
             const detail = await api.project(id);
             if (this.api !== api || this.trackerProjectGen !== gen) return;
-            // A change can arrive while a deep link is still resolving its project number to an ID.
-            if (invalidations.has(detail.project.id) || invalidations.has(detail.merged_from?.id ?? "")) {
-                await this.loadProject(id);
-                return;
-            }
             // A merged project answers with the project it went into: follow it, so the page's
             // number guard matches instead of spinning on "Loading…".
             const view = this.state.trackerView;
@@ -4458,75 +4909,7 @@ export class MatronJournalClient {
         } catch (error) {
             if (this.api !== api || this.trackerProjectGen !== gen) return;
             this.patch({ projectLoadError: { id: key, message: errorMessage(error) } });
-        } finally {
-            if (this.trackerProjectInvalidations === invalidations) this.trackerProjectInvalidations = undefined;
-            // A direct reload can also supersede a scheduled read. Its completion
-            // releases the write even if the previous request never returns.
-            if (this.trackerProjectGen === gen) {
-                this.scheduledProject?.finish();
-                this.scheduledProject = undefined;
-            }
         }
-    }
-
-    private refetchProjectLaunchApprovalIfShown(projectId?: string): void {
-        const view = this.state.trackerView;
-        const selected = view?.selectedProjectId;
-        if (
-            !view?.open ||
-            view.view !== "missions" ||
-            selected == null ||
-            view.selectedItemId != null ||
-            view.selectedMissionId != null ||
-            view.briefingOpen
-        )
-            return;
-        if (projectId !== undefined) {
-            const loaded = this.state.trackerProject?.project;
-            if (loaded?.num !== selected) {
-                this.trackerProjectInvalidations?.add(projectId);
-                return;
-            }
-            if (loaded.id !== projectId) return;
-        }
-        void this.scheduleProjectLoad(selected);
-    }
-
-    public async writeTrackerProjectLaunchApproval(
-        projectId: string,
-        change: ProjectLaunchApprovalWrite,
-    ): Promise<string | null> {
-        const api = this.api;
-        if (!api) return "Not signed in.";
-        let message = null;
-        try {
-            const result = await api.writeProjectLaunchApproval(projectId, change);
-            // The live frame can win the race with this response. Reuse its
-            // read only if it actually includes the committed version.
-            const detail = this.state.trackerProject;
-            if (detail?.project.id === projectId && (detail.launch_approval?.version ?? -1) >= result.version)
-                return null;
-        } catch (error) {
-            if (!(error instanceof JournalApiError) || error.status !== 409) return errorMessage(error);
-            switch (error.code) {
-                case "launch_approval_changed":
-                    message = "Launch approvals changed. Review the current scope and try again.";
-                    break;
-                case "project_closed":
-                    return "This project is closed.";
-                case "project_not_managed":
-                    return "This project does not support launch approvals.";
-                case "idempotency_conflict":
-                    return "This approval request was already used for a different selection.";
-                default:
-                    return error.code ? `Launch approval failed (${error.code}).` : errorMessage(error);
-            }
-        }
-        const shown = this.state.trackerProject?.project;
-        if (this.api === api && shown?.id === projectId && this.state.trackerView?.selectedProjectId === shown.num) {
-            await this.scheduleProjectLoad(shown.num);
-        }
-        return message;
     }
 
     /** The project page's "Show more" once every loaded row of its Latest feed shows: the next page
@@ -5095,6 +5478,7 @@ export class MatronJournalClient {
         id: number | string,
         body: TrackerCommentWrite,
         idempotencyKey?: string,
+        describe: (error: unknown) => string = commentFailureMessage,
     ): Promise<TrackerCommentOutcome> {
         const api = this.api;
         if (!api) return { ok: false };
@@ -5107,7 +5491,7 @@ export class MatronJournalClient {
             // the link to this tap alone: show it once.
             if (typeof link === "string" && link && this.api === api) this.patch({ mintedInviteLink: link });
         } catch (error) {
-            return this.api === api ? { ok: false, reason: commentFailureMessage(error) } : { ok: false };
+            return this.api === api ? { ok: false, reason: describe(error) } : { ok: false };
         }
         if (this.api !== api) return { ok: true };
         // Reflect the written item at once (a Seen tap closes a notice in the same write), so the
@@ -5220,7 +5604,14 @@ export class MatronJournalClient {
         if (!api) return;
         const gen = ++this.trackerInboxDoneGen;
         const prior = this.state.inboxDone;
-        this.patch({ inboxDone: { items: prior?.items ?? [], nextCursor: prior?.nextCursor ?? null, loading: true } });
+        this.patch({
+            inboxDone: {
+                loaded: prior?.loaded ?? false,
+                items: prior?.items ?? [],
+                nextCursor: prior?.nextCursor ?? null,
+                loading: true,
+            },
+        });
         try {
             const { items, next_cursor } = await api.items(INBOX_DONE_FILTER);
             if (this.api !== api || this.trackerInboxDoneGen !== gen) return;
@@ -5241,6 +5632,7 @@ export class MatronJournalClient {
                     : [];
             this.patch({
                 inboxDone: {
+                    loaded: true,
                     items: [...items, ...older],
                     nextCursor: older.length > 0 ? (prior?.nextCursor ?? null) : next_cursor,
                     loading: false,
@@ -5251,6 +5643,7 @@ export class MatronJournalClient {
             const kept = this.state.inboxDone;
             this.patch({
                 inboxDone: {
+                    loaded: kept?.loaded ?? false,
                     items: kept?.items ?? [],
                     nextCursor: kept?.nextCursor ?? null,
                     loading: false,
@@ -5278,6 +5671,7 @@ export class MatronJournalClient {
             );
             this.patch({
                 inboxDone: {
+                    loaded: true,
                     items: [...rows, ...items.filter((item) => !skip.has(item.id))],
                     nextCursor: next_cursor,
                     loading: false,
@@ -5482,14 +5876,33 @@ export class MatronJournalClient {
     // scheduleInboxRefetch). The missions list refetch is coalesced the same way. `mission` is treated as pure invalidation. Item/mission numbers on the
     // wire are the human #num; milestone markers carry `mission_num` for their parent mission.
     private handleTrackerMarker(event: JournalEvent): void {
+        const { type, payload } = event;
         // The inbox feeds the For you badge on the rail, so it follows item markers even while the
         // pane is closed; everything else is refetched only for an open pane.
-        if (event.type === "item" && (this.inboxTracked() || this.state.inboxDone)) this.scheduleInboxRefetch();
-        if (event.type === "item" && this.state.chatTasks?.open) this.scheduleChatTasksRefetch();
+        // Schedule the regular rollup refresh first so a coincident context refresh can
+        // use that same batch of mission/project reads.
+        if (
+            this.state.trackerView?.open &&
+            (type === "item" || type === "mission") &&
+            (this.state.missions || this.state.projects || (type === "item" && this.state.trackerMission))
+        )
+            this.scheduleMissionsRefetch({ detail: type === "item" });
+        // Room approvals may arrive without a people frame; a guest twin is announced by meta.
+        // Ordinary item/mission activity changes rows and counts, not relationship indexes.
+        // Creation does change the mission/project mapping (it can create a new project too).
+        if (
+            (type === "item" && "consent" in payload) ||
+            (type === "mission" &&
+                (payload.project_changed || payload.share_changed || payload.action === "created")) ||
+            (type === "convo_meta" && ("person" in payload || "participants" in payload))
+        )
+            this.#scheduleInboxContext();
+        if (type === "item" && (this.inboxTracked() || this.state.inboxDone)) this.scheduleInboxRefetch();
+        if (type === "item" && this.state.chatTasks?.open) this.scheduleChatTasksRefetch();
         // The header chip of the conversation on screen follows the mission markers that concern it
         // (see missionMarkerConcernsChip) whether or not the pane is open — also while its first load
         // is in flight (the newer load supersedes it) or after a failed one.
-        if (event.type === "mission" && this.missionMarkerConcernsChip(event)) {
+        if (type === "mission" && this.missionMarkerConcernsChip(event)) {
             // A load already in flight predates the marker: it may neither publish nor cache.
             this.conversationMissionsGen += 1;
             if (this.state.selectedConversationId)
@@ -5500,39 +5913,34 @@ export class MatronJournalClient {
         // The open item's `working` block follows the conversation that owns it: a turn starting
         // or ending there changes what the thread's indicator should say, and no item marker
         // announces it.
-        if (event.type === "session_status") {
+        if (type === "session_status") {
             const open = this.state.trackerItem?.item;
             if (open && open.origin_convo_id === event.convo_id) this.scheduleItemWorkingRefetch(open.num);
             return;
         }
-        if (event.type === "item") {
-            const num = asNumber(event.payload.num, 0);
+        if (type === "item") {
+            const num = asNumber(payload.num, 0);
             if (num && this.state.trackerItem && this.state.trackerItem.item.num === num) {
                 void this.loadItem(num);
             }
-            // A mission's open-item and needs-you counts, and its detail's item list, derive from its
-            // items, but an item marker does not carry the mission, so refresh whatever is loaded.
-            if (this.state.missions || this.state.trackerMission || this.state.projects)
-                this.scheduleMissionsRefetch({ detail: true });
             return;
         }
-        if (event.type === "mission") {
-            const num = asNumber(event.payload.num, 0);
+        if (type === "mission") {
+            const num = asNumber(payload.num, 0);
             if (num && this.state.trackerMission && this.state.trackerView?.selectedMissionId === num) {
                 void this.loadMission(num);
             }
-            if (this.state.missions || this.state.projects) this.scheduleMissionsRefetch();
             return;
         }
         // A memory marker (spec 2026-09-27 memories) is pure invalidation; the journal may append
         // it to two conversations (the writer's and the Coordinator's), so it is coalesced like the
         // inbox refetch and a pair costs one GET /memories.
-        if (event.type === "memory") {
+        if (type === "memory") {
             if (this.state.memories) this.scheduleMemoriesRefetch();
             return;
         }
-        if (event.type === "milestone") {
-            const missionNum = asNumber(event.payload.mission_num, 0);
+        if (type === "milestone") {
+            const missionNum = asNumber(payload.mission_num, 0);
             if (missionNum && this.state.trackerMission && this.state.trackerView?.selectedMissionId === missionNum) {
                 void this.loadMission(missionNum);
             }
@@ -5588,10 +5996,13 @@ export class MatronJournalClient {
             // same reasoning).
             const view = this.state.trackerView;
             if (!view?.open) return;
-            if (this.state.missions) void this.loadMissions();
+            const missionRead = this.state.missions ? this.loadMissions() : undefined;
             if (view.view === "memories") return;
             // Projects roll up their missions (protocol: refresh on any mission marker).
-            if (this.state.projects) void this.loadProjects();
+            const projectRead = this.state.projects ? this.loadProjects() : undefined;
+            if (view.view === "inbox" && this.#inboxContextWanted && this.#inboxContextTimer !== undefined) {
+                void this.loadInboxContext(false, missionRead, projectRead);
+            }
             const selectedProject = view.selectedProjectId;
             if (selectedProject != null && this.state.trackerProject?.project.num === selectedProject) {
                 void this.loadProject(selectedProject);
@@ -5787,6 +6198,9 @@ export class MatronJournalClient {
         });
         void this.openPathLink();
         void this.backfillRoomMembership();
+        // A browser that holds a passkey for this account learns at once whether this sign-in may
+        // use it; every other browser reads the keys only where they are shown.
+        if (readStoredPasskey(session)) void this.loadApprovalKeys();
     }
 
     /**
@@ -5886,14 +6300,16 @@ export class MatronJournalClient {
     private async sendSynced(name: SyncedSetName, conversationId: string, on: boolean): Promise<void> {
         // Keyed per session too, so a write still in flight from before a sign-in never carries this
         // session's choices.
-        const key = this.sessionGen + name + conversationId;
+        const gen = this.sessionGen;
+        const key = gen + name + conversationId;
         this.wanted.set(key, on);
         if (this.sending.has(key)) return;
         const api = this.api;
         const session = this.state.session;
         if (!api || !session) return;
-        // A choice still queued after a sign-out is not sent through the old session.
-        const owns = (): boolean => this.api === api && this.state.session === session;
+        // A choice still queued after a sign-out (which moves the generation at once, before the
+        // api goes) is not sent through the old session.
+        const owns = (): boolean => this.sessionGen === gen && this.api === api;
         this.sending.add(key);
         try {
             let sent: boolean | undefined;
@@ -5946,8 +6362,10 @@ export class MatronJournalClient {
         // browser-local set; the stored cursor stays for when it syncs again.
         this.onJournal[name] = !!delta;
         if (!delta || !session || !api) return;
-        // Signed out (or in again) meanwhile: nothing more from this hello.
-        const owns = (): boolean => this.api === api && this.state.session === session;
+        // Signed out (or in again) meanwhile: nothing more from this hello. A sign-out moves the
+        // generation at once, before the api goes.
+        const gen = this.sessionGen;
+        const owns = (): boolean => this.sessionGen === gen && this.api === api;
         // Counts as of the hello: right unless replayed messages follow, which count again. Taken
         // only once the set is adopted, with no wait before, so a read sent on connect sees the marks.
         const counts = async (): Promise<void> => {
@@ -6003,7 +6421,8 @@ export class MatronJournalClient {
         for (const change of Array.isArray(changes) ? changes : []) {
             const count = change?.unread_count;
             if (db && typeof change.convo_id === "string" && Number.isInteger(count) && count >= 0) {
-                await db.markLocallyRead(change.convo_id, 0, count);
+                // No read point (-1): an unknown one stays unknown, a known one is kept.
+                await db.markLocallyRead(change.convo_id, -1, count);
                 saved = true;
             }
         }
@@ -6256,12 +6675,23 @@ export class MatronJournalClient {
         // The For you badge counts open items awaiting the user, so the inbox loads on every
         // (re)connect, not only when the tracker opens: markers missed while offline never replay.
         void this.loadInbox();
+        this.#scheduleInboxContext();
+        if (this.state.trackerView?.open && this.state.trackerView.view === "inbox") {
+            const missionRead = this.loadMissions();
+            if (this.#inboxContextTimer !== undefined) void this.loadInboxContext(false, missionRead);
+            else if (this.#inboxContextAbort) {
+                this.#inboxReconnectRead = missionRead;
+                // Keep a successful read for the trailing batch (a later invalidation clears it);
+                // drop a failed one so the batch retries instead of treating it as a result.
+                void missionRead.then((missions) => {
+                    if (!missions && this.#inboxReconnectRead === missionRead) this.#inboxReconnectRead = undefined;
+                });
+            }
+        }
         if (this.state.inboxDone) void this.loadInboxDone();
 
         // A briefing frame missed while offline is never replayed: refetch the card on (re)connect.
         this.refetchBriefingIfShown();
-        // Project launch approval changes also arrive only on live sockets.
-        this.refetchProjectLaunchApprovalIfShown();
         // Nor is a defaults frame: refetch while the Settings sheet shows them.
         if (this.defaultsViewers > 0) void this.loadDefaults();
         if (this.boxDefaultsViewers > 0) void this.loadBoxDefaults();
@@ -6341,6 +6771,10 @@ export class MatronJournalClient {
             this.patch({ agents: [...others, entry].sort((a, b) => a.device_id - b.device_id) });
             return;
         }
+        if (frame.kind === "people") {
+            if (frame.event === "changed") this.#scheduleInboxContext();
+            return;
+        }
         if (frame.kind === "briefing") {
             this.refetchBriefingIfShown();
             return;
@@ -6366,10 +6800,6 @@ export class MatronJournalClient {
         }
         if (frame.kind === "control" && frame.op === "settings") {
             this.applySettingsFrame(frame.settings);
-            return;
-        }
-        if (frame.kind === "control" && frame.op === "project_launch_approval_changed" && frame.project_id) {
-            this.refetchProjectLaunchApprovalIfShown(frame.project_id);
             return;
         }
         if (frame.kind === "control" && frame.op === "error") {
@@ -6936,6 +7366,11 @@ export class MatronJournalClient {
         this.closeGoToNumber();
         for (const timer of this.readTimers.values()) window.clearTimeout(timer);
         window.clearTimeout(this.ackTimer);
+        window.clearTimeout(this.#inboxContextTimer);
+        this.#inboxContextTimer = undefined;
+        this.#inboxContextAbort?.abort();
+        this.#inboxContextAbort = undefined;
+        this.#invalidateInboxContext();
         window.clearTimeout(this.trackerInboxRefetchTimer);
         this.trackerInboxRefetchTimer = undefined;
         window.clearTimeout(this.chatTasksRefetchTimer);

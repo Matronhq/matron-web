@@ -21,6 +21,32 @@ function jsonResponse(body: unknown, status = 200): Pick<Response, "status" | "h
     };
 }
 
+describe("JournalApi context collections", () => {
+    it.each([
+        ["contacts", "contacts", "contacts"],
+        ["grants", "grants", "grants"],
+        ["personRooms", "person_rooms", "person-rooms"],
+        ["sessionShares", "session_shares", "session-shares"],
+    ] as const)("%s rejects missing or non-array lists but accepts empty lists", async (method, key, path) => {
+        const prior = globalThis.fetch;
+        globalThis.fetch = fetchMock;
+        fetchMock.mockReset();
+        try {
+            const api = new JournalApi("https://journal.example", "token");
+            for (const body of [{}, null, { [key]: null }, { [key]: {} }]) {
+                fetchMock.mockResolvedValueOnce(jsonResponse(body));
+                await expect(api[method]()).rejects.toThrow("Missing " + key + " list");
+            }
+            fetchMock.mockResolvedValueOnce(jsonResponse({ [key]: [] }));
+            await expect(api[method]()).resolves.toEqual([]);
+            expect(String(fetchMock.mock.lastCall![0])).toBe("https://journal.example/" + path);
+            expect(fetchMock.mock.lastCall![1].method).toBe("GET");
+        } finally {
+            globalThis.fetch = prior;
+        }
+    });
+});
+
 describe("JournalApi uploadMedia", () => {
     beforeAll(() => {
         globalThis.TextDecoder = NodeTextDecoder as typeof TextDecoder;
@@ -1225,5 +1251,32 @@ describe("JournalApi password reset and account email", () => {
             init: { method: "PUT" },
             body: { email: "bob@example.com" },
         });
+    });
+});
+
+describe("JournalApi.login", () => {
+    it("tells the journal the sign-in is a browser session", async () => {
+        const prior = globalThis.fetch;
+        globalThis.fetch = fetchMock;
+        fetchMock.mockReset();
+        try {
+            fetchMock.mockResolvedValueOnce(jsonResponse({ token: "t", device_id: 7, user_id: 1 }));
+            const api = new JournalApi("https://journal.example");
+            await expect(api.login("alice", "hunter22", "alice's browser")).resolves.toEqual({
+                token: "t",
+                device_id: 7,
+                user_id: 1,
+            });
+            const [url, init] = fetchMock.mock.calls[0];
+            expect(String(url)).toBe("https://journal.example/login");
+            expect(JSON.parse(init.body)).toEqual({
+                username: "alice",
+                password: "hunter22",
+                device_name: "alice's browser",
+                platform: "web",
+            });
+        } finally {
+            globalThis.fetch = prior;
+        }
     });
 });

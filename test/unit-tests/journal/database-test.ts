@@ -271,6 +271,36 @@ describe("JournalDatabase", () => {
         database.close();
     });
 
+    it("preserves explicit file intent and unmarked audio rows across reopening", async () => {
+        const database = await JournalDatabase.open("https://journal.example", 1, "alice");
+        const recording = {
+            localId: "voice-1",
+            convoId: "c1",
+            body: "",
+            createdAt: 1,
+            kind: "file" as const,
+            filename: "voice-note.webm",
+            contentType: "audio/webm",
+            blobRef: "media-1",
+            attachState: "sending" as const,
+        };
+        const audioFile = {
+            ...recording,
+            localId: "audio-1",
+            filename: "music.mp3",
+            contentType: "audio/mpeg",
+            asFile: true,
+        };
+        await database.addToOutbox(recording);
+        await database.addToOutbox(audioFile);
+        database.close();
+
+        const reopened = await JournalDatabase.open("https://journal.example", 1, "alice");
+        expect(await reopened.outbox("c1")).toEqual(expect.arrayContaining([recording, audioFile]));
+        expect((await reopened.outbox("c1")).find((row) => row.localId === "voice-1")).not.toHaveProperty("asFile");
+        reopened.close();
+    });
+
     it("reconciles repeated messages by their exact mirrored local id", async () => {
         const database = await JournalDatabase.open("https://journal.example", 4, "alice");
         await database.replaceWithSnapshot({ seq: 0, conversations: [] });

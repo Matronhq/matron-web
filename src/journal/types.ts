@@ -5,7 +5,9 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import type { Contact } from "./contacts";
 import type { CoordinatorDecision } from "./coordinator-consent";
+import type { PasskeyView } from "./passkeys";
 import type { Routine } from "./routines";
 
 export const MESSAGE_EVENT_TYPES = new Set([
@@ -219,6 +221,7 @@ export interface Conversation {
     /** The agent box that manages this conversation (`GET /snapshot`); null for legacy rows. */
     agent_device_id?: number | null;
     last_ts?: number;
+    /** -1 when unknown: a snapshot row with unread messages, as the journal sends no read point. */
     read_up_to_seq: number;
     /** A room's owner plus joined participant device ids (`/snapshot`, membership `convo_meta`);
      *  absent on a conversation that was never an agent-chat room. */
@@ -407,8 +410,6 @@ export interface JournalControlFrame {
     pins?: unknown;
     /** `hello_ok` and the `settings` op carry the user's journal settings (unvalidated JSON). */
     settings?: unknown;
-    /** `project_launch_approval_changed`: opaque ID of the affected project. */
-    project_id?: string;
     /** hello_ok: the user's Coordinator conversation (null for none); absent on an older journal. */
     coordinator_convo_id?: unknown;
     /** hello_ok: archive changes since the hello's `archive_since`; absent on an older journal. */
@@ -541,7 +542,8 @@ export type ServerFrame =
     | JournalDefaultsFrame
     | JournalBoxDefaultsFrame
     | JournalPinsFrame
-    | JournalArchiveFrame;
+    | JournalArchiveFrame
+    | { kind: "people"; event: "changed" };
 
 export interface SessionStatus {
     // MCP extras the process was spawned with. Absent on older bridges means unknown; [] means none.
@@ -638,6 +640,8 @@ export interface PendingMessage {
     filename?: string;
     size?: number;
     contentType?: string;
+    /** Set only on picked audio files; absent for recordings and legacy rows. */
+    asFile?: boolean;
     caption?: string;
     blobRef?: string | null;
     attachState?: "uploading" | "sending" | "error";
@@ -698,6 +702,8 @@ export interface ComposerAttachment {
 /** The loaded part of For you's Done list. `error` is the last load's failure; the rows it could
  *  not replace stay. */
 export interface InboxDone {
+    /** False until the first page succeeds. */
+    loaded: boolean;
     items: TrackerItem[];
     nextCursor: string | null;
     loading: boolean;
@@ -778,6 +784,8 @@ export interface ClientState {
     /** Each conversation's attachment tray, by conversation id; a conversation with none has no key. */
     composerAttachments: Record<string, ComposerAttachment[]>;
     sendTick: number;
+    /** The newest event seq when `sendTick` last moved: replies after it are new since the send. */
+    sendAfterSeq: number;
     // A row the open timeline should scroll to and flash once it renders (a search hit, a
     // milestone, "jump to my last message"). Set by client.focusMessage after the history holding
     // `seq` has loaded; the timeline clears it by `token` once it has landed.
@@ -807,6 +815,8 @@ export interface ClientState {
     subChatPane?: { parentId: string; childId: string };
     missions?: Mission[];
     inboxItems?: TrackerItem[];
+    /** Batch context for For you; null when a source could not be loaded. */
+    inboxPeople?: (InboxPeople & { missions: Mission[]; projects: Project[] }) | null;
     /** For you's Done tab: closed questions, decisions and notices, newest first. Undefined until
      *  the tab is first opened; `nextCursor` null = everything is loaded. */
     inboxDone?: InboxDone;
@@ -890,6 +900,15 @@ export interface ClientState {
     /** Set when a read of the approval-key state failed. Only meaningful while `approvalKeyLock` is
      *  undefined; once the state is known it is not shown, and a later answer does not clear it. */
     approvalKeysError?: string;
+    /** This browser's passkey for approvals, from the same read. Undefined = not known yet. */
+    passkey?: PasskeyView;
+    /** Set while a passkey step is running (the browser's prompt is up, or a request is being sent). */
+    passkeyBusy?: boolean;
+    /** The last passkey step that failed, in words. */
+    passkeyError?: string;
+    /** Items whose box checks approvals itself: the journal refused a passkey tap there, so their
+     *  buttons go back to "approve on your iPhone or Mac". */
+    passkeyRefusedItems?: ReadonlySet<string>;
     /** The user's Coordinator conversation (GET/PUT /coordinator `convo_id`, `hello_ok`
      *  `coordinator_convo_id`). Undefined = not known yet; null = none set. */
     coordinatorConvoId?: string | null;
@@ -1113,7 +1132,10 @@ export interface Grant {
     subject_kind: "mission" | "project";
     level: "read" | "contribute" | "owner";
     state: "awaiting_owner" | "pending" | "active" | "declined" | "revoked" | "expired";
-    owner?: { user_id?: number; name?: string };
+    subject_id?: string | null;
+    contact_id?: string;
+    revoked_at?: number | null;
+    owner?: { user_id?: number | null; name?: string; address?: string };
     grantee?: { name?: string; address?: string };
     /** A raise of an active share waiting on its two yeses; null otherwise. */
     pending_level?: "read" | "contribute" | "owner" | null;
@@ -1123,6 +1145,26 @@ export interface Grant {
     copy_id?: string | null;
     /** On a hand-over: what the old owner keeps on the copy. */
     keep_level?: "read" | "contribute";
+}
+
+/** List rows used to resolve person-room and session consent links in For you. */
+export interface InboxPersonRoom {
+    id: string;
+    room_id: string | null;
+    person: string;
+}
+
+export interface InboxSessionShare {
+    id: string;
+    contact_id: string;
+    contact: string | null;
+}
+
+export interface InboxPeople {
+    contacts: Contact[];
+    grants: Grant[];
+    rooms: InboxPersonRoom[];
+    sessionShares: InboxSessionShare[];
 }
 
 /** `POST /grants/:id/answer` body. `exclude_media` is the owner's, on a hand-over only. */
@@ -1222,6 +1264,11 @@ export interface TrackerItem {
     /** Every label of the user's latest answer on the item itself (a one-tap answer reads as one
      *  label); `[]` before one. Absent on a journal that predates multi-select. */
     chosen_actions?: string[];
+    /** The one of `actions` the agent would pick, drawn as the primary button; null or absent when
+     *  none (and on a journal that predates the field). */
+    recommended_action?: string | null;
+    /** One line on why, shown muted under the buttons; null when none was given. */
+    recommended_reason?: string | null;
     /** Null when the owning session is idle; absent on a journal that predates the field and on
      *  another person's item. */
     working?: TrackerWorking | null;
@@ -1259,6 +1306,11 @@ export interface TrackerComment {
     multi_select?: boolean;
     /** Every label of the user's latest answer to this comment's `actions`; `[]` before one. */
     chosen_actions?: string[];
+    /** The one of `actions` the agent would pick, drawn as the primary button; null or absent when
+     *  none (and on a journal that predates the field). */
+    recommended_action?: string | null;
+    /** One line on why, shown muted under the buttons; null when none was given. */
+    recommended_reason?: string | null;
     /** Set on the user's tap comment: the tapped label, and the id of the comment it answers
      *  (null when it answered the item's own buttons). */
     action?: string | null;
@@ -1294,6 +1346,8 @@ export interface TrackerCommentWrite {
     action?: string;
     selected?: string[];
     reply_to?: string;
+    /** The signed approval of a tap on a question that needs the approval key. */
+    approval?: object;
 }
 
 /** `POST /items` body: a new item filed into the conversation `convo_id`. */
@@ -1458,52 +1512,6 @@ export interface ProjectFileRow {
     posted_at?: number | null;
 }
 
-export interface ProjectLaunchSelection {
-    mission_id: string;
-    target_device_id: number;
-    revision: number;
-}
-
-export interface ProjectLaunchProposal extends ProjectLaunchSelection {
-    mission_num: number;
-    target_name: string;
-    workdir: string;
-    task: string;
-    topic: string;
-    agent: string | null;
-    model: string;
-    effort: string;
-    link: boolean;
-    eligible?: boolean;
-    ineligible_reason?: string;
-}
-
-export interface ProjectLaunchApproval {
-    version: number;
-    proposals: ProjectLaunchProposal[];
-    grant: {
-        id: string;
-        actor_device_id: number;
-        created_at: number;
-        entries: ProjectLaunchProposal[];
-    } | null;
-    launches: Array<{
-        spawn_id: string;
-        mission_id: string;
-        mission_num: number;
-        target_device_id: number;
-        grant_id: string;
-        actor_device_id: number;
-        claimed_at: number;
-        state: "claimed" | "reserved" | "started" | "failed" | "released";
-        error_code?: string | null;
-    }>;
-}
-
-export type ProjectLaunchApprovalWrite =
-    | { op: "create"; version: number; idempotency_key: string; entries: ProjectLaunchSelection[] }
-    | { op: "revoke"; version: number; grant_id: string };
-
 /** `GET /projects/:id`. The three roll-up pages come from a journal with Projects view v2; an
  *  older one sends none of them. */
 export interface ProjectDetail {
@@ -1515,7 +1523,6 @@ export interface ProjectDetail {
     decisions?: ProjectFeedPage<ProjectDecisionRow>;
     files?: ProjectFeedPage<ProjectFileRow>;
     milestones?: ProjectFeedPage<Milestone & { mission_num: number | null }>;
-    launch_approval?: ProjectLaunchApproval;
     /** Set when the asked-for project was merged: this detail is the project it went into. */
     merged_from?: { id: string; num: number };
 }
@@ -1751,6 +1758,11 @@ export function asString(value: unknown, fallback = ""): string {
     return typeof value === "string" ? value : fallback;
 }
 
+/** The name a contact row leads with. Shared by the lazy settings and inbox surfaces. */
+export function contactName(contact: Contact): string {
+    return asString(contact.display_name).trim() || contact.peer_user || contact.address;
+}
+
 /**
  * The display name of a `file` / `image` event. `name` is the key the media-send contract defines
  * and what the bridge and the native apps emit; `filename` is the older spelling, still read so
@@ -1847,80 +1859,6 @@ export function spawnOutcomeKind(payload: EventPayload): SpawnOutcomeKind {
     return "unknown";
 }
 
-const SPAWN_RUNTIME_FIELDS = [
-    "agent",
-    "agent_source",
-    "model",
-    "model_source",
-    "effort",
-    "effort_source",
-    "dropped_model",
-    "dropped_effort",
-    "fallback_model",
-    "fallback_reason",
-];
-
-export interface SpawnManualFallback {
-    seq: number;
-    reason: string;
-    runtime: Record<string, unknown>;
-}
-
-export function spawnFallbackKey(convoId: string, requestId: string): string {
-    return JSON.stringify([convoId, requestId]);
-}
-
-function spawnManualFallback(event: JournalEvent): (SpawnManualFallback & { requestId: string }) | undefined {
-    if (event.type !== "item" || event.payload.consent !== "spawn") return undefined;
-    const value = event.payload.spawn_manual_fallback;
-    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-    const { request_id, reason, runtime } = value as Record<string, unknown>;
-    if (
-        typeof request_id !== "string" ||
-        !request_id ||
-        typeof reason !== "string" ||
-        !reason.trim() ||
-        !runtime ||
-        typeof runtime !== "object" ||
-        Array.isArray(runtime)
-    )
-        return undefined;
-    const options = runtime as Record<string, unknown>;
-    if (
-        SPAWN_RUNTIME_FIELDS.some(
-            (field) => Object.hasOwn(options, field) && options[field] !== null && typeof options[field] !== "string",
-        )
-    ) {
-        return undefined;
-    }
-    return { requestId: request_id, seq: event.seq, reason, runtime: options };
-}
-
-export function readSpawnManualFallbacks(events: readonly JournalEvent[]): Map<string, SpawnManualFallback> {
-    const fallbacks = new Map<string, SpawnManualFallback>();
-    for (const event of events) {
-        const fallback = spawnManualFallback(event);
-        if (!fallback) continue;
-        const key = spawnFallbackKey(event.convo_id, fallback.requestId);
-        if ((fallbacks.get(key)?.seq ?? -1) < fallback.seq) fallbacks.set(key, fallback);
-    }
-    return fallbacks;
-}
-
-export function applySpawnManualFallback(
-    request: JournalEvent,
-    fallback?: SpawnManualFallback,
-): { request: JournalEvent; manualFallbackSeq?: number } {
-    if (!fallback || fallback.seq <= request.seq) return { request };
-    const payload: EventPayload = { ...request.payload, manual_approval_reason: fallback.reason };
-    for (const field of SPAWN_RUNTIME_FIELDS) {
-        const value = fallback.runtime[field];
-        if (typeof value === "string") payload[field] = value;
-        else delete payload[field];
-    }
-    return { request: { ...request, payload }, manualFallbackSeq: fallback.seq };
-}
-
 /** One agent-spawn ask as a conversation's events tell it: its card and its outcome, if any. */
 export interface SpawnConsentRows {
     /** The `permission_request` (kind `agent_spawn`) that asked; null when it is not here. */
@@ -1929,7 +1867,6 @@ export interface SpawnConsentRows {
     outcome: EventPayload | null;
     /** The Coordinator's answer to the card, when it gave one (spawnConsentRowsIn). */
     coordinatorDecision?: CoordinatorDecision;
-    manualFallbackSeq?: number;
 }
 
 /**
@@ -1937,21 +1874,14 @@ export interface SpawnConsentRows {
  * names it, and the last outcome for it should there ever be two (the timeline's own rule).
  */
 export function findSpawnConsentRows(events: readonly JournalEvent[], requestId: string): SpawnConsentRows {
-    const request = events.find(
-        (event) =>
-            event.type === "permission_request" &&
-            event.payload.kind === "agent_spawn" &&
-            event.payload.request_id === requestId,
-    );
+    let request: JournalEvent | null = null;
     let outcome: EventPayload | null = null;
-    let fallback: SpawnManualFallback | undefined;
     for (const event of events) {
-        if (event.type === "spawn_outcome" && event.payload.request_id === requestId) outcome = event.payload;
-        if (!request || event.convo_id !== request.convo_id || (fallback && event.seq <= fallback.seq)) continue;
-        const update = spawnManualFallback(event);
-        if (update?.requestId === requestId) fallback = update;
+        if (event.payload.request_id !== requestId) continue;
+        if (event.type === "permission_request" && event.payload.kind === "agent_spawn") request ??= event;
+        else if (event.type === "spawn_outcome") outcome = event.payload;
     }
-    return request ? { ...applySpawnManualFallback(request, fallback), outcome } : { request: null, outcome };
+    return { request, outcome };
 }
 
 export function spawnOutcomeSnippet(payload: EventPayload): string {

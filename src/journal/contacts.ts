@@ -14,8 +14,9 @@ Please see LICENSE files in the repository root for full details.
 
 import { JournalApiError } from "./api";
 import { formatShortDate } from "./date-format";
-import { asString } from "./types";
+import { asString, contactName } from "./types";
 
+export { contactName } from "./types";
 export { looksLikeContactLink, parseContactLink, shareableInviteLink, type ContactLink } from "./contact-link";
 
 export type ContactState =
@@ -63,11 +64,6 @@ export interface InviteAskAnswer {
     link?: string;
     /** The https form of `link`, from journals that make one: the form to share. */
     web_link?: string;
-}
-
-/** The name a contact row leads with. */
-export function contactName(contact: Contact): string {
-    return asString(contact.display_name).trim() || contact.peer_user || contact.address;
 }
 
 /** Whether the contact lives on another journal (its address carries `@journal`). */

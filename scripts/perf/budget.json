@@ -5,7 +5,7 @@
             "max": 300
         },
         "totalGzipKB": {
-            "max": 502
+            "max": 517
         },
         "pdfWorkerGzipKB": {
             "max": 367

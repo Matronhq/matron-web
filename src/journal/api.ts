@@ -18,6 +18,8 @@ import {
     endpointUrl,
     type Grant,
     type GrantAnswer,
+    type InboxPersonRoom,
+    type InboxSessionShare,
     type LinkStart,
     type LinkStatus,
     type PairPreview,
@@ -50,12 +52,12 @@ import {
     type ProjectDetail,
     type ProjectFeedKind,
     type ProjectFeedPage,
-    type ProjectLaunchApprovalWrite,
     type UserDefaults,
     type JournalUser,
 } from "./types";
 import type { Contact, ContactInvite, InviteAskAnswer, InviteAskDecision, InviteOpened } from "./contacts";
 import type { SyncedSetName } from "./server-archive";
+import type { MediaTranscriptResponse } from "./voice-note-lookups";
 
 interface ElectronJournalResponse {
     status: number;
@@ -509,11 +511,18 @@ export class JournalApi {
         private token?: string,
     ) {}
 
+    /**
+     * `platform: "web"` tells the journal this sign-in is a browser session.
+     * The journal keeps it with the device and never changes it: a browser
+     * session cannot hold a full-strength approval key, which lives in a
+     * phone's or Mac's secure hardware. A journal that predates the field
+     * ignores it.
+     */
     public login(username: string, password: string, deviceName: string): Promise<LoginResponse> {
         return this.json<LoginResponse>("/login", {
             method: "POST",
             authenticated: false,
-            body: { username, password, device_name: deviceName },
+            body: { username, password, device_name: deviceName, platform: "web" },
         });
     }
 
@@ -760,6 +769,19 @@ export class JournalApi {
         return response?.delivered === true;
     }
 
+    /** Live incoming and outgoing grants, including pending consent requests. */
+    public grants(signal?: AbortSignal): Promise<Grant[]> {
+        return this.collection("grants", signal);
+    }
+
+    public personRooms(signal?: AbortSignal): Promise<InboxPersonRoom[]> {
+        return this.collection("person_rooms", signal);
+    }
+
+    public sessionShares(signal?: AbortSignal): Promise<InboxSessionShare[]> {
+        return this.collection("session_shares", signal);
+    }
+
     /** GET /grants/:id — one share, as the caller's side reads it. */
     public async grant(grantId: string, signal?: AbortSignal): Promise<Grant> {
         const response = await this.json<{ grant: Grant }>(`/grants/${encodeURIComponent(grantId)}`, { signal });
@@ -780,9 +802,15 @@ export class JournalApi {
     // ── Contacts, and contacts on other journals by invite link (client devices only) ──
 
     /** GET /contacts — the live contact rows. */
-    public async contacts(signal?: AbortSignal): Promise<Contact[]> {
-        const response = await this.json<{ contacts?: Contact[] }>("/contacts", { signal });
-        return Array.isArray(response.contacts) ? response.contacts : [];
+    public contacts(signal?: AbortSignal): Promise<Contact[]> {
+        return this.collection("contacts", signal);
+    }
+
+    // These collection endpoints use the resource name as the response key (with underscores).
+    private async collection<T>(key: string, signal?: AbortSignal): Promise<T[]> {
+        const list = (await this.json<Record<string, T[]>>("/" + key.replaceAll("_", "-"), { signal }))?.[key];
+        if (!Array.isArray(list)) throw new Error("Missing " + key + " list");
+        return list;
     }
 
     /** POST /contacts/invites — mints an invite; the link comes back this once. */
@@ -832,26 +860,19 @@ export class JournalApi {
     // ── Tracker: missions / milestones / items (all at journal root, Bearer-auth, user-global) ──
 
     /** GET /missions?state= — the mission list rows (counts + last-milestone digest baked in). */
-    public missions(state?: TrackerMissionListState): Promise<{ missions: Mission[] }> {
+    public missions(state?: TrackerMissionListState, signal?: AbortSignal): Promise<{ missions: Mission[] }> {
         const query = state ? `?state=${encodeURIComponent(state)}` : "";
-        return this.json<{ missions: Mission[] }>(`/missions${query}`);
+        return this.json<{ missions: Mission[] }>(`/missions${query}`, { signal });
     }
 
     /** GET /projects — every project, newest activity first, with mission rollups. */
-    public projects(): Promise<{ projects: Project[] }> {
-        return this.json<{ projects: Project[] }>("/projects");
+    public projects(signal?: AbortSignal): Promise<{ projects: Project[] }> {
+        return this.json<{ projects: Project[] }>("/projects", { signal });
     }
 
     /** GET /projects/:id — the project with its missions, needs-you items, recent milestones and sessions by box. */
     public project(id: string | number): Promise<ProjectDetail> {
         return this.json<ProjectDetail>(`/projects/${encodeTrackerId(id)}`);
-    }
-
-    public writeProjectLaunchApproval(
-        projectId: string,
-        body: ProjectLaunchApprovalWrite,
-    ): Promise<{ ok: true; grant_id: string; version: number; duplicate?: boolean }> {
-        return this.json(`/projects/${encodeURIComponent(projectId)}/launch-approval`, { method: "POST", body });
     }
 
     /** POST /projects — a new project (the Projects home's "New project"). A blank body is left out. */
@@ -1045,6 +1066,48 @@ export class JournalApi {
     /** GET /approval-keys — `{enabled, journal, keys, requests}`. Unvalidated (parseApprovalKeyLock reads it). */
     public approvalKeys(): Promise<unknown> {
         return this.json<unknown>("/approval-keys");
+    }
+
+    /** POST /approvals/nonce — a single-use nonce for one signed statement, good for five minutes. */
+    public approvalNonce(): Promise<{ nonce: string; expires_at: number }> {
+        return this.json<{ nonce: string; expires_at: number }>("/approvals/nonce", { method: "POST" });
+    }
+
+    /**
+     * POST /approval-keys/requests with `kind: 'passkey'` — asks for a passkey made in this browser
+     * to be enrolled. An approval key on a phone or Mac has to approve the request.
+     */
+    public requestPasskey(body: {
+        public_key: string;
+        name: string;
+        credential_id: string;
+        rp_id: string;
+        origin: string;
+        synced: boolean;
+    }): Promise<{ id: string }> {
+        return this.json<{ id: string }>("/approval-keys/requests", {
+            method: "POST",
+            body: { ...body, kind: "passkey" },
+        });
+    }
+
+    /**
+     * POST /approval-keys/attach — the passkey's own proof that it is here, after a new sign-in.
+     * The journal answers with an `attach_request` when a phone or Mac must approve the move first.
+     */
+    public attachApprovalKey(approval: object): Promise<{ attach_request?: { id?: string } }> {
+        return this.json<{ attach_request?: { id?: string } }>("/approval-keys/attach", {
+            method: "POST",
+            body: { approval },
+        });
+    }
+
+    /** POST /approval-keys/:key_id/revoke — removes a key, with a signed approval. */
+    public revokeApprovalKey(keyId: string, approval: object): Promise<unknown> {
+        return this.json<unknown>(`/approval-keys/${encodeURIComponent(keyId)}/revoke`, {
+            method: "POST",
+            body: { approval },
+        });
     }
 
     /** PUT /coordinator {consent} — the Coordinator consent-approval switch. Unvalidated `{convo_id, consent}`. */
@@ -1387,6 +1450,25 @@ export class JournalApi {
         if (mediaId === "" || mediaId === "." || mediaId === "..") throw new JournalApiError("Media not found", 404);
         const response = await this.request(`/media/${encodeURIComponent(mediaId)}`);
         return new Blob([response.body], { type: inertMediaType(response.headers.get("content-type")) });
+    }
+
+    /**
+     * GET /media/<id>/transcript — where the journal is with a voice note's words, transcribed at
+     * upload: `{status: none|pending|done|failed, transcript?}`. `waitSeconds` long-polls while it is
+     * still transcribing (the journal caps it at 30).
+     */
+    public mediaTranscript(
+        mediaId: string,
+        waitSeconds: number,
+        signal?: AbortSignal,
+    ): Promise<MediaTranscriptResponse> {
+        if (mediaId === "" || mediaId === "." || mediaId === "..") {
+            return Promise.reject(new JournalApiError("Media not found", 404));
+        }
+        const wait = Math.max(0, Math.min(30, Math.floor(waitSeconds)));
+        return this.json<MediaTranscriptResponse>(`/media/${encodeURIComponent(mediaId)}/transcript?wait=${wait}`, {
+            signal,
+        });
     }
 
     public async uploadMedia(

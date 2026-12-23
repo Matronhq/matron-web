@@ -16,11 +16,12 @@ Please see LICENSE files in the repository root for full details.
  * the thread live.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { AgentSpawnCard, type AgentSpawnDecision, isAnswerableAgentSpawn } from "../agent-spawn-card";
 import { JOURNAL_ATTACHMENTS_MAX, JOURNAL_BODY_MAX, bodyTooLongMessage } from "../api";
+import { BEFORE_UPDATE_RELOAD } from "../app-worker";
 import { type MatronJournalClient, type TrackerCommentOutcome, voiceNoteFile } from "../client";
 import { copyText } from "../clipboard";
 import { stopSpawnedSession } from "../coordinator-consent";
@@ -29,6 +30,7 @@ import { parseOwnTrackerUrl } from "../link-path";
 import { parseTrackerHref } from "../markdown";
 import { MediaViewer, MediaViewerContext, type MediaViewerContextValue } from "../media-viewer";
 import { namedPastedFiles } from "../pasted-files";
+import { passkeyAnswers, passkeyMaySign, type PasskeyView } from "../passkeys";
 import {
     asString,
     type SpawnConsentRows,
@@ -61,6 +63,8 @@ import {
     spawnConsentRequestId,
     statusRowText,
     plural,
+    recommendedAction,
+    recommendedReason,
 } from "./format";
 import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
@@ -71,6 +75,93 @@ import { useWorkingLabel, WorkingIndicator } from "./working";
 
 /** Answers one of a comment's buttons; resolves once the tap is sent (or has failed). */
 type TapAction = (comment: TrackerComment, label: string) => Promise<void>;
+
+/** What the buttons need of an item to tell whether its taps need the approval key, and of which kind. */
+type GatedItem = Pick<TrackerItem, "id" | "step_up" | "consent" | "subject">;
+
+/** This browser's passkey, as the buttons that need the approval key see it. */
+interface PasskeyGate {
+    passkey?: PasskeyView;
+    passkeyRefusedItems?: ReadonlySet<string>;
+    busy: boolean;
+    /** Sets the passkey up on this sign-in (the browser's passkey prompt, then a phone or Mac). */
+    attach: () => void;
+}
+
+const PasskeyGateContext = createContext<PasskeyGate>({ busy: false, attach: () => undefined });
+
+/**
+ * The line under buttons that need the approval key and cannot be tapped here. With no passkey in
+ * this browser it says to use the iPhone or Mac, as before. With one, it says what stands between
+ * the passkey and this question, and offers the step this browser can take.
+ */
+function ApprovalKeyNote({
+    item,
+    comment,
+    everyButton,
+}: {
+    item: GatedItem;
+    comment: TrackerComment | null;
+    everyButton: boolean;
+}): React.ReactElement {
+    const gate = useContext(PasskeyGateContext);
+    const plain = approvalKeyNote(everyButton);
+    const passkey = gate.passkey;
+    const here = passkey && passkeyMaySign({ item, comment }) && gate.passkeyRefusedItems?.has(item.id) !== true;
+    if (!here || !passkey) return <p className="mj_TrackerActions_keyNote">{plain}</p>;
+    const fingerprint = passkey.key ? (
+        <>
+            {" "}
+            Fingerprint <code>{passkey.key.fingerprint}</code>.
+        </>
+    ) : null;
+    switch (passkey.phase) {
+        case "needs_attach":
+            return (
+                <p className="mj_TrackerActions_keyNote" data-passkey="needs-attach">
+                    {plain} Or set up your passkey for this sign-in.{" "}
+                    <button
+                        type="button"
+                        className="mj_TrackerActions_keyNoteButton"
+                        disabled={gate.busy}
+                        onClick={gate.attach}
+                    >
+                        Use passkey
+                    </button>
+                </p>
+            );
+        case "awaiting_attach":
+            return (
+                <p className="mj_TrackerActions_keyNote" data-passkey="awaiting-attach" role="status">
+                    Approve this browser's passkey on your iPhone or Mac, then answer here.{fingerprint}
+                </p>
+            );
+        case "awaiting_enrol":
+            return (
+                <p className="mj_TrackerActions_keyNote" data-passkey="awaiting-enrol" role="status">
+                    {plain} Your passkey is waiting to be approved there.{fingerprint}
+                </p>
+            );
+        case "suspended":
+            return (
+                <p className="mj_TrackerActions_keyNote" data-passkey="suspended">
+                    {plain} Your passkey is suspended: confirm or remove it there.
+                </p>
+            );
+        default:
+            return (
+                <p className="mj_TrackerActions_keyNote">
+                    {plain}
+                    {passkey.offered && passkey.hasDeviceKey
+                        ? " You can add a passkey for this browser in Settings."
+                        : ""}
+                </p>
+            );
+    }
+}
+
+/** The line under buttons this browser's passkey will sign. */
+const PASSKEY_TAP_NOTE = "This needs your approval key. Tapping a button asks for your passkey.";
 /** Sends the labels ticked on a comment's multi-select question as one answer. */
 type SendSelection = (comment: TrackerComment, selected: string[]) => Promise<void>;
 
@@ -172,13 +263,14 @@ function CommentActions({
     onTap,
     onSendSelection,
 }: {
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: GatedItem;
     comment: TrackerComment;
     disabled: boolean;
     readOnly: boolean;
     onTap: TapAction;
     onSendSelection: SendSelection;
 }): React.ReactElement | null {
+    const gate = useContext(PasskeyGateContext);
     const actions = comment.actions ?? [];
     if (actions.length === 0) return null;
     if (comment.multi_select) {
@@ -196,6 +288,11 @@ function CommentActions({
     }
     const inert = disabled || readOnly;
     const gated = actions.filter((label) => needsApprovalKey(item, label, comment));
+    // A button that needs the approval key is tapped here only when this browser's passkey may sign it.
+    const byPasskey = gated.length > 0 && passkeyAnswers(gate, { item, comment });
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = readOnly || comment.chosen_action ? null : recommendedAction(comment, actions);
+    const reason = recommended ? recommendedReason(comment, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions" role="group" aria-label="Quick replies">
@@ -206,10 +303,10 @@ function CommentActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${chosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={chosen}
-                            disabled={inert || keyed}
-                            title={keyed ? APPROVE_ON_DEVICE : undefined}
+                            disabled={inert || (keyed && !byPasskey) || (keyed && gate.busy)}
+                            title={keyed && !byPasskey ? APPROVE_ON_DEVICE : undefined}
                             onClick={() => void onTap(comment, label)}
                         >
                             {label}
@@ -217,8 +314,15 @@ function CommentActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 && !readOnly ? (
-                <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
+                byPasskey ? (
+                    <p className="mj_TrackerActions_keyNote" data-passkey="ready">
+                        {PASSKEY_TAP_NOTE}
+                    </p>
+                ) : (
+                    <ApprovalKeyNote item={item} comment={comment} everyButton={gated.length === actions.length} />
+                )
             ) : null}
         </>
     );
@@ -237,16 +341,21 @@ function ItemActions({
     disabled,
     onTap,
 }: {
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: GatedItem & Pick<TrackerItem, "recommended_action" | "recommended_reason" | "multi_select">;
     actions: string[];
     chosen: string | null;
     disabled: boolean;
     onTap: (label: string) => void;
 }): React.ReactElement | null {
+    const gate = useContext(PasskeyGateContext);
     if (actions.length === 0) return null;
-    // A button that needs the approval key cannot be answered from this app: it stays visible, so
-    // the user sees what is asked, but only the iPhone and Mac apps can sign the tap.
+    // A button that needs the approval key stays visible, so the user sees what is asked. It is
+    // tapped here only when this browser's passkey may sign it; otherwise on the iPhone or Mac.
     const gated = actions.filter((label) => needsApprovalKey(item, label));
+    const byPasskey = gated.length > 0 && passkeyAnswers(gate, { item, comment: null });
+    // The agent's pick is the primary button until the user has answered.
+    const recommended = chosen ? null : recommendedAction(item, actions);
+    const reason = recommended ? recommendedReason(item, actions) : null;
     return (
         <>
             <div className="mj_TrackerActions mj_TrackerItemActions" role="group" aria-label="Quick replies">
@@ -257,10 +366,10 @@ function ItemActions({
                         <button
                             key={label}
                             type="button"
-                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}`}
+                            className={`mj_TrackerAction${isChosen ? " mj_TrackerAction_chosen" : ""}${label === recommended ? " mj_TrackerAction_recommended" : ""}`}
                             aria-pressed={isChosen}
-                            disabled={disabled || keyed}
-                            title={keyed ? APPROVE_ON_DEVICE : undefined}
+                            disabled={disabled || (keyed && !byPasskey) || (keyed && gate.busy)}
+                            title={keyed && !byPasskey ? APPROVE_ON_DEVICE : undefined}
                             onClick={isChosen ? undefined : () => onTap(label)}
                         >
                             {label}
@@ -268,8 +377,15 @@ function ItemActions({
                     );
                 })}
             </div>
+            {reason ? <p className="mj_TrackerActions_keyNote mj_TrackerActions_reason">{reason}</p> : null}
             {gated.length > 0 ? (
-                <p className="mj_TrackerActions_keyNote">{approvalKeyNote(gated.length === actions.length)}</p>
+                byPasskey ? (
+                    <p className="mj_TrackerActions_keyNote" data-passkey="ready">
+                        {PASSKEY_TAP_NOTE}
+                    </p>
+                ) : (
+                    <ApprovalKeyNote item={item} comment={null} everyButton={gated.length === actions.length} />
+                )
             ) : null}
         </>
     );
@@ -336,8 +452,6 @@ function SpawnConsentCard({
         return (
             <div className="mj_TrackerConsent">
                 <AgentSpawnCard
-                    key={`${request.convo_id}:${request.seq}`}
-                    manualFallbackSeq={rows.manualFallbackSeq}
                     event={request}
                     outcome={outcome}
                     coordinatorDecision={coordinatorDecision}
@@ -400,7 +514,7 @@ function CommentCard({
 }: {
     client: MatronJournalClient;
     /** The item the comment is on: its step-up mark covers the comment's buttons too. */
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: GatedItem;
     comment: TrackerComment;
     author: CommentAuthor | null;
     onOpenConvo: (convoId: string) => void;
@@ -516,7 +630,7 @@ function CommentRow({
 }: {
     client: MatronJournalClient;
     /** The item the comment is on: its step-up mark covers the comment's buttons too. */
-    item: Pick<TrackerItem, "step_up" | "consent">;
+    item: GatedItem;
     comment: TrackerComment;
     author: CommentAuthor | null;
     onOpenConvo: (convoId: string) => void;
@@ -791,11 +905,20 @@ export function ItemDetail({
     comments,
     client,
     onBack,
+    passkey,
+    passkeyRefusedItems,
+    passkeyBusy = false,
 }: {
     item: TrackerItem;
     comments: TrackerComment[];
     client: MatronJournalClient;
     onBack: () => void;
+    /** This browser's passkey for approvals, from the client's state; undefined while unknown. */
+    passkey?: PasskeyView;
+    /** Items the journal refused a passkey tap on: their boxes check approvals themselves. */
+    passkeyRefusedItems?: ReadonlySet<string>;
+    /** A passkey step is running (the browser's prompt is up). */
+    passkeyBusy?: boolean;
 }): React.ReactElement {
     const [reply, setReply] = useState("");
     const [staged, setStaged] = useState<StagedFile[]>([]);
@@ -863,6 +986,13 @@ export function ItemDetail({
     // The thread as shown: a reply the user cancelled and then sent again edited is left out, so the
     // edit stands alone in its place.
     const thread = useMemo(() => hidingReplacedComments(comments), [comments]);
+    const threadRef = useRef(thread);
+    threadRef.current = thread;
+    // This browser's passkey, for the buttons that need the approval key.
+    const passkeyGate = useMemo<PasskeyGate>(
+        () => ({ passkey, passkeyRefusedItems, busy: passkeyBusy, attach: () => void client.attachPasskey() }),
+        [client, passkey, passkeyRefusedItems, passkeyBusy],
+    );
 
     // Read state: an open item counts as seen, with its comments up to the newest one rendered, and
     // is reported again whenever a newer comment renders.
@@ -1065,7 +1195,7 @@ export function ItemDetail({
     // Either way the retry is the same comment under the same key with the same uploaded blob refs
     // (the recording's upload is remembered under its staged id), so an ambiguous delivery is not
     // duplicated.
-    const sendVoiceNote = async (blob: Blob): Promise<void> => {
+    const sendVoiceNote = async (blob: Blob): Promise<null> => {
         const recording = stageFile(voiceNoteFile(blob));
         const takeDraft = !busyRef.current && stagedRef.current.length < JOURNAL_ATTACHMENTS_MAX;
         const body = takeDraft ? replyRef.current.trim() : "";
@@ -1091,17 +1221,22 @@ export function ItemDetail({
         if (outcome.ok) {
             forgetSent(parts);
             draftKeysRef.current.delete(draft);
-            return;
+            return null;
         }
+        // The reload guard can run before React commits the restored draft.
         if (takeDraft) {
             rememberAttempted(body, parts);
+            stagedRef.current = [...parts, ...stagedRef.current];
             setStaged((current) => [...parts, ...current]);
             if (body && !replyRef.current.trim()) setReply(body);
         } else {
             draftKeysRef.current.delete(draft);
-            setHeldVoice((current) => [...current, { entry: recording, key }]);
+            const held = { entry: recording, key };
+            heldVoiceRef.current = [...heldVoiceRef.current, held];
+            setHeldVoice((current) => [...current, held]);
         }
         voice.reportSendFailure(voiceFailureMessage(outcome));
+        return null;
     };
     const retryHeldVoice = async (held: HeldVoiceNote): Promise<void> => {
         if (busy) return;
@@ -1130,10 +1265,18 @@ export function ItemDetail({
     const voice = useVoiceRecorder({
         contextKey: String(item.num),
         client,
-        onRecorded: (blob) => void sendVoiceNote(blob),
+        onRecorded: sendVoiceNote,
         kind: "item",
         title: item.title || `#${item.num}`,
     });
+    useEffect(() => {
+        const guard = (event: Event): void => {
+            if (replyRef.current.trim() || stagedRef.current.length || heldVoiceRef.current.length)
+                event.preventDefault();
+        };
+        window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
+        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+    }, []);
 
     // A tap on a comment's button is a comment whose body is the label, addressed to the asking
     // comment. Same retry rule as a typed reply: a tap that failed keeps its key, so tapping the same
@@ -1142,6 +1285,17 @@ export function ItemDetail({
     // tap clears it, so a key from an older failed attempt can never be replayed after the answer
     // has moved on (the journal would hand back that old comment and the new choice would be lost).
     const tapKeysRef = useRef<Map<string, { label: string; key: string }>>(new Map());
+    // A tap the journal accepted, per asking comment, held against the comment it answered: a sent
+    // answer refreshes the item but can leave the thread as it was (its re-read failed), and the
+    // thread must not still offer the agent's recommendation or miss the choice. A re-read thread
+    // brings new comment objects, which replace it; a failed tap records nothing.
+    const [confirmedTaps, setConfirmedTaps] = useState<ReadonlyMap<string, { label: string; on: TrackerComment }>>(
+        () => new Map(),
+    );
+    const withConfirmedTap = (comment: TrackerComment): TrackerComment => {
+        const confirmed = confirmedTaps.get(comment.id);
+        return confirmed && confirmed.on === comment ? { ...comment, chosen_action: confirmed.label } : comment;
+    };
     const tap = async (comment: TrackerComment, label: string): Promise<void> => {
         if (busy) return;
         let slot = tapKeysRef.current.get(comment.id);
@@ -1151,8 +1305,16 @@ export function ItemDetail({
         }
         setBusy(true);
         try {
-            const ok = await client.commentItem(item.num, { action: label, reply_to: comment.id }, slot.key);
-            if (ok) tapKeysRef.current.delete(comment.id);
+            // Where the tap needs the approval key and this browser's passkey may answer, it signs.
+            const ok = passkeyAnswers(passkeyGate, { item, comment })
+                ? await client.tapItem({ item, comment, label }, slot.key)
+                : await client.commentItem(item.num, { action: label, reply_to: comment.id }, slot.key);
+            if (ok) {
+                tapKeysRef.current.delete(comment.id);
+                // The thread may have changed while the tap was pending. Hold it against the current row.
+                const on = threadRef.current.find((entry) => entry.id === comment.id) ?? comment;
+                setConfirmedTaps((current) => new Map(current).set(comment.id, { label, on }));
+            }
         } finally {
             setBusy(false);
         }
@@ -1218,7 +1380,9 @@ export function ItemDetail({
         setBusy(true);
         setSendingAction({ itemId: item.id, label });
         try {
-            const ok = await client.commentItem(item.num, { action: label, body: label }, slot.key);
+            const ok = passkeyAnswers(passkeyGate, { item, comment: null })
+                ? await client.tapItem({ item, comment: null, label }, slot.key)
+                : await client.commentItem(item.num, { action: label, body: label }, slot.key);
             if (ok && itemTapKeyRef.current === slot) itemTapKeyRef.current = null;
         } finally {
             setSendingAction(null);
@@ -1475,7 +1639,7 @@ export function ItemDetail({
                                 key={comment.id}
                                 client={client}
                                 item={item}
-                                comment={comment}
+                                comment={withConfirmedTap(comment)}
                                 author={commentAuthor(comment, conversations, agents)}
                                 onOpenConvo={openConvo}
                                 onTrackerLink={onTrackerLink}
@@ -1635,5 +1799,9 @@ export function ItemDetail({
         </div>
     );
 
-    return <MediaViewerContext.Provider value={mediaViewerValue}>{detail}</MediaViewerContext.Provider>;
+    return (
+        <PasskeyGateContext.Provider value={passkeyGate}>
+            <MediaViewerContext.Provider value={mediaViewerValue}>{detail}</MediaViewerContext.Provider>
+        </PasskeyGateContext.Provider>
+    );
 }

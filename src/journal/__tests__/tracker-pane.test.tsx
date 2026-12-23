@@ -24,6 +24,7 @@ import {
 interface FakeClient {
     seen: FakeSeen;
     loadMissions: jest.Mock;
+    setInboxContextWanted: jest.Mock;
     loadInbox: jest.Mock;
     loadItem: jest.Mock;
     loadMission: jest.Mock;
@@ -35,7 +36,6 @@ interface FakeClient {
     loadMemories: jest.Mock;
     loadProjects: jest.Mock;
     loadProject: jest.Mock;
-    scheduleProjectLoad: jest.Mock;
     openTrackerProject: jest.Mock;
     getSnapshot: jest.Mock;
 }
@@ -44,6 +44,7 @@ function fakeClient(): FakeClient {
     return {
         seen: fakeSeen(),
         loadMissions: jest.fn().mockResolvedValue(undefined),
+        setInboxContextWanted: jest.fn(),
         loadInbox: jest.fn().mockResolvedValue(undefined),
         loadItem: jest.fn().mockResolvedValue(undefined),
         loadMission: jest.fn().mockResolvedValue(undefined),
@@ -55,7 +56,6 @@ function fakeClient(): FakeClient {
         loadMemories: jest.fn().mockResolvedValue(undefined),
         loadProjects: jest.fn().mockResolvedValue(undefined),
         loadProject: jest.fn().mockResolvedValue(undefined),
-        scheduleProjectLoad: jest.fn().mockResolvedValue(undefined),
         openTrackerProject: jest.fn(),
         getSnapshot: jest.fn().mockReturnValue({ selectedConversationId: "c1", conversations: [] }),
     };
@@ -150,6 +150,7 @@ describe("TrackerPane Memories tab isolation", () => {
 
         expect(client.loadMissions).not.toHaveBeenCalled();
         expect(client.loadInbox).not.toHaveBeenCalled();
+        expect(client.setInboxContextWanted).not.toHaveBeenCalled();
     });
 
     it("still primes both list views on the tabs that use them", async () => {
@@ -163,6 +164,7 @@ describe("TrackerPane Memories tab isolation", () => {
 
         expect(client.loadMissions).toHaveBeenCalled();
         expect(client.loadInbox).toHaveBeenCalled();
+        expect(client.setInboxContextWanted).not.toHaveBeenCalledWith(true);
     });
 });
 
@@ -346,7 +348,7 @@ describe("TrackerPane inbox", () => {
                 />,
             ),
         );
-        expect(client.scheduleProjectLoad).toHaveBeenCalledWith(2645);
+        expect(client.loadProject).toHaveBeenCalledWith(2645);
         expect(container.querySelector(".mj_ProjectPage_title")?.textContent).toBe("Web/Mac design unification");
         await act(async () => container.querySelector<HTMLButtonElement>(".mj_ProjectMission")!.click());
         expect(client.openTrackerView).toHaveBeenCalledWith({ view: "missions", missionId: 1706 });

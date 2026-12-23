@@ -78,7 +78,7 @@ const noopAgentSpawnOpen = (): void => undefined;
 // Local state machine (§ design "Resolution state"): idle -> sending -> {resolved via the
 // DURABLE spawn_outcome event | retryable after PROMPT_REPLY_CONFIRMATION_TIMEOUT_MS with no
 // durable event, mirroring PromptCard's confirmation-timeout treatment}. A tap's own POST can
-// also fail synchronously: 409 (already answered elsewhere/expired) and 404 (row gone) resolve
+// also fail synchronously: 409 (except a temporarily blocked launch) and 404 (row gone) resolve
 // the card immediately with local copy; any other failure (network/transport) goes straight to
 // the retryable state. The `outcome` prop (derived from journaled events, no local persistence)
 // always wins over local phase — a durable resolution can arrive from another device at any time.
@@ -104,7 +104,6 @@ function spawnRunsLabel(payload: EventPayload): string {
 
 export function AgentSpawnCard({
     event,
-    manualFallbackSeq,
     outcome,
     coordinatorDecision,
     isReadOnly = false,
@@ -115,7 +114,6 @@ export function AgentSpawnCard({
     onStopSession,
 }: {
     event: JournalEvent;
-    manualFallbackSeq?: number;
     outcome: EventPayload | null;
     /** The Coordinator's answer to this card, when it gave one. */
     coordinatorDecision?: CoordinatorDecision;
@@ -146,7 +144,6 @@ export function AgentSpawnCard({
     const targetName = asString(payload.target_name);
     const workdir = asString(payload.workdir);
     const runs = spawnRunsLabel(payload);
-    const manualApprovalReason = asString(payload.manual_approval_reason).trim();
     const resolved = outcome !== null;
     const kind = resolved ? spawnOutcomeKind(outcome) : undefined;
     const roomId = resolved ? asString(outcome.room_id) : "";
@@ -192,22 +189,9 @@ export function AgentSpawnCard({
         };
     }, []);
 
-    // A newer manual request reopens a locally settled card. An answer already
-    // on its way still owns its POST and confirmation timeout.
-    const lastFallback = useRef(manualFallbackSeq);
-    useEffect(() => {
-        if (manualFallbackSeq === undefined || manualFallbackSeq <= (lastFallback.current ?? -1)) return;
-        lastFallback.current = manualFallbackSeq;
-        if (phaseRef.current !== "sending") {
-            setAccepted(null);
-            setLocalPhase("idle");
-        }
-    }, [manualFallbackSeq]);
-
     const handleAnswer = (decision: AgentSpawnDecision): void => {
         if (resolved || settled || coordinatorAnswered || phaseRef.current === "sending") return;
         const attemptId = ++attemptIdRef.current;
-        const fallbackAtTap = lastFallback.current;
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
@@ -223,10 +207,7 @@ export function AgentSpawnCard({
                 // this settlement is stale and must not touch state.
                 if (!mountedRef.current || attemptId !== attemptIdRef.current) return;
                 if (error instanceof JournalApiError && error.status === 409) {
-                    // A grant can claim the ask, then return it to manual approval
-                    // before the rejection for that earlier claim reaches us.
-                    if (error.body?.detail === "continuation_blocked") setLocalPhase("blocked");
-                    else setLocalPhase(lastFallback.current !== fallbackAtTap ? "idle" : "already-answered");
+                    setLocalPhase(error.body?.detail === "continuation_blocked" ? "blocked" : "already-answered");
                 } else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
                 // A spawn onto a protected box: approving it needs the user's approval key, which
                 // only the iPhone and Mac apps hold. Deny still works here.
@@ -306,12 +287,6 @@ export function AgentSpawnCard({
                     <div className="mj_SpawnDetail mj_SpawnDetail_runs">
                         <span className="mj_SpawnDetail_label">Runs</span>
                         <span className="mj_SpawnDetail_value">{runs}</span>
-                    </div>
-                )}
-                {manualApprovalReason && (
-                    <div className="mj_SpawnDetail">
-                        <span className="mj_SpawnDetail_label">Approval</span>
-                        <span className="mj_SpawnDetail_value">{manualApprovalReason}</span>
                     </div>
                 )}
             </div>

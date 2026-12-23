@@ -31,8 +31,8 @@ export interface VoiceRecordingContext {
 }
 
 /**
- * Sends a finished recording. A surface's own sender reports its failures itself (void); the
- * fallback for a note finished while its surface is gone resolves to a message when it didn't go.
+ * Sends a finished recording. A sender that handles its own failures returns void or resolves
+ * to null. A failure message asks the session to keep the recording for Retry.
  */
 export type VoiceNoteDeliver = (blob: Blob, context: VoiceRecordingContext) => Promise<string | null> | void;
 
@@ -73,7 +73,7 @@ export interface VoiceNoteSnapshot {
     stopInFlight: boolean;
     /** A persistent note is recording and no surface showing its own bar is on screen. */
     showsIndicator: boolean;
-    /** A note finished away from its surface is being sent. */
+    /** A tracker note or a note finished away from its surface is being sent. */
     sending: VoiceNoteTarget | null;
     failures: readonly VoiceNoteFailure[];
 }
@@ -110,7 +110,7 @@ export class VoiceNoteSession {
     private errorMessage: string | null = null;
     private elapsedMs = 0;
     private waveformActive = false;
-    private sending: VoiceNoteTarget | null = null;
+    private readonly indicatorSends = new Set<VoiceNoteTarget>();
     private sendsInFlight = 0;
     private failures: VoiceNoteFailure[] = [];
     private readonly failedNotes = new Map<number, { blob: Blob; start: VoiceNoteStart; sessionGen: number }>();
@@ -158,6 +158,10 @@ export class VoiceNoteSession {
     };
 
     public readonly getSnapshot = (): VoiceNoteSnapshot => this.snapshot;
+
+    public get shouldConfirmReload(): boolean {
+        return this.voiceState === "recording" || this.sendsInFlight > 0 || this.failedNotes.size > 0;
+    }
 
     /** The live analyser for a waveform, while one could be built. */
     public get analyser(): AnalyserNode | null {
@@ -289,8 +293,8 @@ export class VoiceNoteSession {
     public retry(id: number): void {
         const note = this.failedNotes.get(id);
         if (!note) return;
-        this.forget(id);
         this.deliver(note.blob, note.start, note.sessionGen, true);
+        this.forget(id);
     }
 
     /** Gives up on a failed note. */
@@ -305,7 +309,7 @@ export class VoiceNoteSession {
         this.resetGen += 1;
         this.failures = [];
         this.failedNotes.clear();
-        this.sending = null;
+        this.indicatorSends.clear();
         this.sendsInFlight = 0;
         this.emit();
     }
@@ -346,7 +350,7 @@ export class VoiceNoteSession {
             waveformActive: this.waveformActive,
             stopInFlight: this.stopInFlight,
             showsIndicator,
-            sending: this.sending,
+            sending: [...this.indicatorSends].at(-1) ?? null,
             failures: this.failures,
         };
         for (const listener of this.listeners) listener();
@@ -440,9 +444,8 @@ export class VoiceNoteSession {
                 this.fail("The microphone stopped.");
                 return;
             }
-            this.setIdle();
             this.addFailure(blob, start, capturedSessionGen, "The microphone stopped before it was sent.");
-            this.emit();
+            this.setIdle();
             return;
         }
 
@@ -484,20 +487,30 @@ export class VoiceNoteSession {
     private deliver(blob: Blob, start: VoiceNoteStart, sessionGen: number, away: boolean): void {
         const context = { contextKey: start.contextKey, sessionGen };
         let deliver = start.deliver;
+        // Tracker notes have no chat outbox tile to show their send in progress.
+        let showSending = !start.persistent;
         if (start.persistent) {
-            const surface = [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
-            deliver = (away ? undefined : surface?.deliver) ?? start.deliverAway ?? start.deliver;
+            const surface = away
+                ? undefined
+                : [...this.surfaces.values()].find((candidate) => candidate.key === start.key);
+            showSending = !surface;
+            deliver = surface?.deliver ?? start.deliverAway ?? start.deliver;
         }
-        const outcome = deliver(blob, context);
-        if (!outcome) return;
         const resetGen = this.resetGen;
         this.sendsInFlight += 1;
-        this.sending = start;
-        this.emit();
+        const outcome = deliver(blob, context);
+        if (!outcome) {
+            if (resetGen === this.resetGen) this.sendsInFlight -= 1;
+            return;
+        }
+        if (showSending && resetGen === this.resetGen) {
+            this.indicatorSends.add(start);
+            this.emit();
+        }
         const settle = (message: string | null): void => {
             if (resetGen !== this.resetGen) return;
             this.sendsInFlight -= 1;
-            if (this.sendsInFlight === 0) this.sending = null;
+            this.indicatorSends.delete(start);
             if (message) this.addFailure(blob, start, sessionGen, message);
             this.emit();
         };

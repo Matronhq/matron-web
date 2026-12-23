@@ -17,7 +17,7 @@ Please see LICENSE files in the repository root for full details.
 import React, { useState } from "react";
 
 import { KebabIcon } from "../icons";
-import type { Project, ProjectDecisionRow, ProjectDetail, ProjectFileRow, ProjectLaunchApprovalWrite } from "../types";
+import type { Project, ProjectDecisionRow, ProjectDetail, ProjectFileRow } from "../types";
 import { formatRelativeTime, oneLine } from "./format";
 import { TrackerGlyph } from "./glyphs";
 import {
@@ -45,7 +45,6 @@ import {
     timeOfDay,
 } from "./projectActivity";
 import { MergeProjectSheet, mergeTargets, useRowMove } from "./ProjectFiling";
-import { ProjectLaunchApprovals } from "./ProjectLaunchApprovals";
 import { activityClass, NeedsYouPill } from "./ProjectsDashboard";
 
 /** The head's "…" menu: "Merge into…", disabled with nowhere to merge into. */
@@ -101,7 +100,6 @@ export function ProjectPage({
     projects,
     onMerge,
     onMoveMission,
-    onWriteLaunchApproval,
     now = Date.now(),
 }: {
     detail: ProjectDetail;
@@ -118,7 +116,6 @@ export function ProjectPage({
     onMerge?: (projectId: string, intoId: string) => Promise<string | null>;
     /** A mission row's "Move to project…"; resolves to why it did not, or null once moved. */
     onMoveMission?: (missionId: string, projectId: string) => Promise<string | null>;
-    onWriteLaunchApproval?: (projectId: string, change: ProjectLaunchApprovalWrite) => Promise<string | null>;
     /** Injectable for tests. */
     now?: number;
 }): React.ReactElement {
@@ -236,20 +233,6 @@ export function ProjectPage({
                                     </button>
                                 ))}
                             </section>
-                        )}
-                        {detail.launch_approval && (
-                            <ProjectLaunchApprovals
-                                key={project.id}
-                                approval={detail.launch_approval}
-                                now={now}
-                                missions={missions}
-                                canApprove={project.state === "open"}
-                                onWrite={
-                                    onWriteLaunchApproval
-                                        ? (change) => onWriteLaunchApproval(project.id, change)
-                                        : undefined
-                                }
-                            />
                         )}
                         <section className="mj_ProjectCardSection mj_ProjectLatest" aria-label="Latest">
                             <h2 className="mj_ProjectSection_head">

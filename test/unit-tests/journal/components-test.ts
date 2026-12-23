@@ -9,7 +9,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { TextEncoder as NodeTextEncoder } from "node:util";
 
-import { JournalApiError } from "../../../src/journal/api";
+import { trackerItem, trackerMission, trackerProject } from "../../../src/journal/__tests__/tracker-fixtures";
+import { JournalApi, JournalApiError } from "../../../src/journal/api";
 import {
     archiveStore,
     BROWSER_MEMORY_SAFETY_MAX_BYTES,
@@ -28,6 +29,7 @@ import {
 } from "../../../src/journal/components";
 import { makeRecentFoldersStore } from "../../../src/journal/slash-palette";
 import type {
+    ComposerAttachment,
     ClientState,
     Conversation,
     JournalEvent,
@@ -2789,6 +2791,163 @@ describe("attachment composer", () => {
         expect(sendStagedFiles).toHaveBeenCalledWith("c1", "");
     });
 
+    describe("previewing a staged picture", () => {
+        const flush = async (): Promise<void> =>
+            act(async () => {
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+        const staged = (id: string, name: string, type = "image/png"): ComposerAttachment => ({
+            id,
+            file: new File([id], name, { type }),
+            state: "staged",
+        });
+
+        beforeEach(() => {
+            let made = 0;
+            Object.assign(URL, { createObjectURL: jest.fn(() => `blob:staged-${++made}`), revokeObjectURL: jest.fn() });
+        });
+        afterEach(async () => {
+            // Unmount while the stubs are still there: the chip releases its thumbnail URL.
+            const mounted = rendered;
+            rendered = undefined;
+            await act(async () => mounted?.root.unmount());
+            mounted?.container.remove();
+            delete (URL as { createObjectURL?: unknown }).createObjectURL;
+            delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
+        });
+
+        async function renderTray(tray: ComposerAttachment[]): Promise<MatronJournalClient> {
+            const client = signedInClient();
+            internals(client).state = { ...client.getSnapshot(), composerAttachments: { c1: tray } };
+            rendered = await renderClient(client);
+            return client;
+        }
+
+        it("opens the tapped picture full size, and steps through the staged pictures only", async () => {
+            await renderTray([
+                staged("a", "first.png"),
+                staged("n", "notes.txt", "text/plain"),
+                staged("b", "second.png"),
+            ]);
+            const { container } = rendered!;
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+            // A file chip is not a picture: nothing to open.
+            expect(container.querySelector('[aria-label="Preview notes.txt"]')).toBeNull();
+
+            await act(async () => button(container, "Preview second.png").click());
+            await flush();
+
+            expect(container.querySelector(".mj_MediaViewer_count")?.textContent).toBe("2 / 2");
+            expect(container.querySelector(".mj_MediaViewer_name")?.textContent).toBe("second.png");
+            expect(container.querySelector(".mj_MediaViewer_img")?.getAttribute("src")).toMatch(/^blob:staged-/);
+            // Nothing to download of a file that has not been sent.
+            expect(container.querySelector(".mj_MediaViewer_header a[download]")).toBeNull();
+
+            await act(async () => {
+                document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+            });
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_name")?.textContent).toBe("first.png");
+        });
+
+        it("keeps the picture when the viewer is closed", async () => {
+            const client = await renderTray([staged("a", "first.png")]);
+            const { container } = rendered!;
+            const thumb = button(container, "Preview first.png");
+            await act(async () => thumb.click());
+            await flush();
+
+            await act(async () => button(container, "Close").click());
+
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+            expect(client.getSnapshot().composerAttachments.c1.map((item) => item.id)).toEqual(["a"]);
+            expect(document.activeElement).toBe(thumb);
+        });
+
+        it("Remove takes the shown picture out of the message and closes the viewer", async () => {
+            const client = await renderTray([staged("a", "first.png"), staged("b", "second.png")]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+
+            await act(async () => button(container, "Remove first.png from the message").click());
+            await flush();
+
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+            expect(client.getSnapshot().composerAttachments.c1.map((item) => item.id)).toEqual(["b"]);
+        });
+
+        it("offers no Remove for a picture that is already uploading", async () => {
+            await renderTray([{ ...staged("a", "first.png"), state: "uploading", progress: 0.5 }]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+
+            expect(container.querySelector(".mj_MediaViewer_img")).not.toBeNull();
+            expect(container.querySelector(".mj_MediaViewer_remove")).toBeNull();
+        });
+
+        it("follows the picture on screen, not the one it was opened on", async () => {
+            const first = staged("a", "first.png");
+            const second = staged("b", "second.png");
+            const client = await renderTray([{ ...first, state: "uploading", progress: 0.5 }, second]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+            // Uploading: neither Remove nor Download.
+            expect(container.querySelector(".mj_MediaViewer_remove")).toBeNull();
+            expect(container.querySelector(".mj_MediaViewer_download")).toBeNull();
+
+            await act(async () => {
+                document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+            });
+            await flush();
+            // The staged one on screen can be removed.
+            expect(container.querySelector(".mj_MediaViewer_remove")).not.toBeNull();
+
+            // The picture it was opened on is sent and leaves: the one on screen stays.
+            await act(async () => internals(client).patch({ composerAttachments: { c1: [second] } }));
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_name")?.textContent).toBe("second.png");
+            expect(container.querySelector(".mj_MediaViewer_count")?.textContent).toBe("1 / 1");
+
+            // Closing returns focus to the thumbnail of the picture that was on screen.
+            await act(async () => button(container, "Close").click());
+            expect(document.activeElement).toBe(button(container, "Preview second.png"));
+        });
+
+        it("does not open by itself when a picture that left the tray comes back", async () => {
+            const first = staged("a", "first.png");
+            const client = await renderTray([first]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+
+            await act(async () =>
+                internals(client).patch({
+                    composerAttachments: { c1: [{ ...first, state: "failed", error: "Server busy." }] },
+                }),
+            );
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+            await act(async () => internals(client).patch({ composerAttachments: { c1: [first] } }));
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+        });
+
+        it("closes when the shown picture leaves the tray", async () => {
+            const client = await renderTray([staged("a", "first.png")]);
+            const { container } = rendered!;
+            await act(async () => button(container, "Preview first.png").click());
+            await flush();
+            expect(container.querySelector(".mj_MediaViewer_scrim")).not.toBeNull();
+
+            await act(async () => internals(client).patch({ composerAttachments: { c1: [] } }));
+
+            expect(container.querySelector(".mj_MediaViewer_scrim")).toBeNull();
+        });
+    });
+
     it("shows a failed image as a named chip with its reason instead of a bare thumbnail", async () => {
         const client = signedInClient();
         const createObjectURL = jest.fn(() => "blob:preview");
@@ -2992,11 +3151,182 @@ describe("attachment composer", () => {
         expect(audio?.controls).toBe(true);
         expect(audio?.getAttribute("src")).toBe("blob:https://journal.example/voice-1");
         expect(mediaUrl).toHaveBeenCalledWith("voice-1");
-        expect(rendered.container.querySelector(".mj_Audio")?.textContent).toContain("voice-note.m4a");
+        // A recorded voice note says so instead of its file name.
+        expect(rendered.container.querySelector(".mj_Audio")?.textContent).toContain("Voice note");
         expect(rendered.container.querySelector("[data-event-id] a.mj_File")).toBeNull();
         // Loaded by scrolling into view, not by a click: it must not start playing on its own.
         expect(play).not.toHaveBeenCalled();
         play.mockRestore();
+    });
+
+    it("shows a voice note's words in its own bubble and leaves the bridge's copy out", async () => {
+        const client = signedInClient({
+            events: [
+                {
+                    seq: 1,
+                    convo_id: "c1",
+                    ts: 1_000,
+                    sender: "user:2",
+                    type: "file",
+                    payload: {
+                        blob_ref: "voice-words",
+                        name: "voice-note.m4a",
+                        content_type: "audio/mp4",
+                        size: 1000,
+                        caption: "typed with it",
+                    },
+                },
+                {
+                    seq: 2,
+                    convo_id: "c1",
+                    ts: 2_000,
+                    sender: "agent:1",
+                    type: "text",
+                    payload: { body: "[Voice note transcription]: please check the order totals" },
+                },
+                {
+                    seq: 3,
+                    convo_id: "c1",
+                    ts: 3_000,
+                    sender: "agent:1",
+                    type: "text",
+                    payload: { body: "On it." },
+                },
+            ],
+        });
+        jest.spyOn(client, "mediaUrl").mockResolvedValue("blob:https://journal.example/voice-words");
+        const request = jest.spyOn(client.voiceNoteLookups, "request");
+        rendered = await renderClient(client);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(rendered.container.querySelector('[data-event-id="2"]')).toBeNull();
+        const bubble = rendered.container.querySelector('[data-event-id="1"]')!;
+        expect(bubble.querySelector(".mj_Audio, .mj_File")?.textContent).toContain("Voice note");
+        const words = bubble.querySelector(".mj_VoiceNoteTranscript");
+        expect(words?.textContent).toBe("please check the order totals");
+        // The words sit between the player and the typed caption.
+        const caption = bubble.querySelector(".mj_FileCaption")!;
+        expect(words!.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // The copy is the note's words already: the journal is not asked.
+        expect(request).not.toHaveBeenCalled();
+        expect(rendered.container.querySelector('[data-event-id="3"]')?.textContent).toContain("On it.");
+    });
+
+    it("asks the journal for a voice note's words while no copy has arrived", async () => {
+        const client = signedInClient({
+            events: [
+                {
+                    seq: 1,
+                    convo_id: "c1",
+                    ts: Date.now(),
+                    sender: "user:2",
+                    type: "file",
+                    payload: { blob_ref: "voice-ask", name: "voice-note.m4a", content_type: "audio/mp4", size: 1000 },
+                },
+            ],
+        });
+        jest.spyOn(client, "mediaUrl").mockResolvedValue("blob:https://journal.example/voice-ask");
+        let answer: (response: { status: string; transcript?: string }) => void = () => undefined;
+        const api = {
+            mediaTranscript: jest.fn(
+                () => new Promise<{ status: string; transcript?: string }>((resolve) => (answer = resolve)),
+            ),
+        };
+        (client as unknown as { api: unknown }).api = api;
+        rendered = await renderClient(client);
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(api.mediaTranscript).toHaveBeenCalledWith("voice-ask", 0);
+        // A fresh note reads "Transcribing…" while the journal is asked.
+        expect(rendered.container.querySelector(".mj_VoiceNoteTranscribing")?.textContent).toBe("Transcribing…");
+        await act(async () => {
+            answer({ status: "done", transcript: "words from the journal" });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(rendered.container.querySelector(".mj_VoiceNoteTranscript")?.textContent).toBe("words from the journal");
+        expect(rendered.container.querySelector(".mj_VoiceNoteTranscribing")).toBeNull();
+    });
+
+    it("asks the journal about fresh paired notes and corrects a pairing made by order", async () => {
+        const now = Date.now();
+        const voice = (seq: number, blob: string): JournalEvent => ({
+            seq,
+            convo_id: "c1",
+            ts: now - 60_000 + seq * 1000,
+            sender: "user:2",
+            type: "file",
+            payload: { blob_ref: blob, name: "voice-note.m4a", content_type: "audio/mp4", size: 1000 },
+        });
+        const copyOf = (seq: number, words: string): JournalEvent => ({
+            seq,
+            convo_id: "c1",
+            ts: now - 60_000 + seq * 1000,
+            sender: "agent:1",
+            type: "text",
+            payload: { body: `[Voice note transcription]: ${words}` },
+        });
+        // Two notes, then their two copies: by order alone the first copy goes to the newer note.
+        const client = signedInClient({
+            events: [
+                voice(1, "blob-first"),
+                voice(2, "blob-second"),
+                copyOf(3, "first words"),
+                copyOf(4, "second words"),
+            ],
+        });
+        jest.spyOn(client, "mediaUrl").mockResolvedValue("blob:https://journal.example/voice");
+        const journal: Record<string, string> = { "blob-first": "first words", "blob-second": "second words" };
+        const api = {
+            mediaTranscript: jest.fn(async (blob: string) => ({ status: "done", transcript: journal[blob] })),
+        };
+        (client as unknown as { api: unknown }).api = api;
+        rendered = await renderClient(client);
+        const wordsOf = (seq: number): string | null | undefined =>
+            rendered!.container.querySelector(`[data-event-id="${seq}"] .mj_VoiceNoteTranscript`)?.textContent;
+        await act(async () => {
+            for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        });
+
+        expect(api.mediaTranscript).toHaveBeenCalledWith("blob-first", 0);
+        expect(api.mediaTranscript).toHaveBeenCalledWith("blob-second", 0);
+        expect(wordsOf(1)).toBe("first words");
+        expect(wordsOf(2)).toBe("second words");
+        expect(rendered.container.querySelector('[data-event-id="3"]')).toBeNull();
+        expect(rendered.container.querySelector('[data-event-id="4"]')).toBeNull();
+    });
+
+    it("keeps a picked audio file's name and asks for no words", async () => {
+        const client = signedInClient({
+            events: [
+                {
+                    seq: 1,
+                    convo_id: "c1",
+                    ts: Date.now(),
+                    sender: "user:2",
+                    type: "file",
+                    payload: {
+                        blob_ref: "picked",
+                        name: "interview.mp3",
+                        content_type: "audio/mpeg",
+                        size: 1000,
+                        as_file: true,
+                    },
+                },
+            ],
+        });
+        jest.spyOn(client, "mediaUrl").mockResolvedValue("blob:https://journal.example/picked");
+        const request = jest.spyOn(client.voiceNoteLookups, "request");
+        rendered = await renderClient(client);
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(rendered.container.querySelector('[data-event-id="1"]')?.textContent).toContain("interview.mp3");
+        expect(request).not.toHaveBeenCalled();
     });
 
     it("loads a small audio attachment only once its row scrolls into view", async () => {
@@ -3060,7 +3390,13 @@ describe("attachment composer", () => {
                     ts: 1,
                     sender: "user:2",
                     type: "file",
-                    payload: { blob_ref: "voice-3", filename: "flaky.m4a", content_type: "audio/mp4", size: 1000 },
+                    payload: {
+                        blob_ref: "voice-3",
+                        filename: "flaky.m4a",
+                        content_type: "audio/mp4",
+                        size: 1000,
+                        as_file: true,
+                    },
                 },
             ],
         });
@@ -3177,7 +3513,14 @@ describe("attachment composer", () => {
                     ts: 2,
                     sender: "user:2",
                     type: "file",
-                    payload: { blob_ref: "voice-name", name: "memo.m4a", content_type: "audio/mp4", size: 1000 },
+                    // Picked as a file, so it keeps its name (a recorded voice note says "Voice note").
+                    payload: {
+                        blob_ref: "voice-name",
+                        name: "memo.m4a",
+                        content_type: "audio/mp4",
+                        size: 1000,
+                        as_file: true,
+                    },
                 },
             ],
         });
@@ -3691,6 +4034,30 @@ describe("EventRow context menu and source sheet", () => {
         expect(writeText).toHaveBeenLastCalledWith("bold and code");
     });
 
+    test("a voice note offers Copy for the words its bubble shows", async () => {
+        const writeText = jest.fn().mockResolvedValue(undefined);
+        Object.assign(navigator, { clipboard: { writeText } });
+        rendered = await renderAppWithEvents([
+            {
+                seq: 6,
+                convo_id: "c1",
+                ts: 1,
+                sender: "user:2",
+                type: "file",
+                payload: { blob_ref: "voice-copy", name: "voice-note.m4a", content_type: "audio/mp4", size: 1000 },
+            },
+            textEvent(7, "[Voice note transcription]: please check the totals"),
+        ]);
+        await openRowMenu(rendered.container, 6);
+        expect(
+            [...rendered.container.querySelectorAll('.mj_EventRowMenu [role="menuitem"]')].map(
+                (node) => node.textContent,
+            ),
+        ).toEqual(["Copy", "View source"]);
+        await clickMenuItem(rendered.container, "Copy");
+        expect(writeText).toHaveBeenLastCalledWith("please check the totals");
+    });
+
     test("a non-text event hides Copy, keeps View source", async () => {
         rendered = await renderAppWithEvents([
             { seq: 6, convo_id: "c1", ts: 1, sender: "agent", type: "diff", payload: {} },
@@ -4138,6 +4505,121 @@ describe("needs-you and New badges in the conversation list and the rail", () =>
         rendered = await renderClient(client);
         patch(client, { newConversationIds: new Set([child.id]) });
         expect(rendered.container.querySelector(".mj_ConversationListNew")).toBeNull();
+    });
+
+    it("keeps the navigation Needs-you count unfiltered while For you filters its list", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        patch(client, {
+            trackerView: { open: true, view: "inbox" },
+            inboxItems: [trackerItem({ mission_id: "mission" }), trackerItem({ id: "other", num: 2 })],
+            missions: [trackerMission({ id: "mission", project_id: "studio" })],
+            projects: [trackerProject({ id: "studio", title: "North Studio" })],
+            inboxPeople: {
+                missions: [trackerMission({ id: "mission", project_id: "studio" })],
+                projects: [trackerProject({ id: "studio", title: "North Studio" })],
+                contacts: [{ id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" }],
+                grants: [
+                    {
+                        id: "share",
+                        direction: "out",
+                        subject_kind: "mission",
+                        subject_id: "mission",
+                        contact_id: "sam",
+                        level: "read",
+                        state: "active",
+                    },
+                ],
+                rooms: [],
+                sessionShares: [],
+            },
+        });
+        rendered = await renderClient(client);
+        const rail = rendered.container.querySelector('[data-nav="decisions"]')!;
+        expect(rail.querySelector(".mj_NavRail_badge")?.textContent).toBe("2");
+        await act(async () => rendered!.container.querySelector<HTMLButtonElement>(".mj_InboxContext_button")!.click());
+        await act(async () =>
+            [...document.querySelectorAll<HTMLButtonElement>(".mj_InboxContext_choice")]
+                .find((el) => el.textContent?.includes("Sam"))!
+                .click(),
+        );
+        expect(rendered.container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 1");
+        expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+        expect(rail.querySelector(".mj_NavRail_badge")?.textContent).toBe("2");
+        expect(rail.getAttribute("aria-label")).toBe("For you, 2 need you");
+    });
+
+    it("keeps rail and chat-list Needs-you badges unfiltered with a person selected", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        patch(client, {
+            trackerView: { open: true, view: "inbox" },
+            inboxItems: [
+                trackerItem({ contributor: { name: "sam", via: "user" } }),
+                trackerItem({ id: "other", num: 2 }),
+            ],
+            inboxPeople: {
+                contacts: [{ id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" }],
+                grants: [],
+                rooms: [],
+                sessionShares: [],
+                missions: [],
+                projects: [],
+            },
+        });
+        rendered = await renderClient(client);
+        const { container } = rendered;
+        const railBadge = '[data-nav="decisions"] .mj_NavRail_badge';
+        const chatBadge = ".mj_ConversationListBadges .mj_TrackerNeedsYouBadge";
+
+        expect(container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 2");
+        expect(container.querySelector(railBadge)?.textContent).toBe("2");
+        expect(row(container, CONVERSATION.title).querySelector(chatBadge)?.textContent).toBe("2");
+
+        await act(async () => button(container, "Filter For you").click());
+        await act(async () => button(document.body, "Sam, 1").click());
+
+        expect(container.querySelector(".mj_TrackerInboxTitle")?.textContent).toBe("For you 1");
+        expect(container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+        expect(container.querySelector(railBadge)?.textContent).toBe("2");
+        expect(row(container, CONVERSATION.title).querySelector(chatBadge)?.textContent).toBe("2");
+    });
+
+    it("keeps the mounted app and For you usable when the missions endpoint returns a null row", async () => {
+        const client = signedInWithRooms([CONVERSATION]);
+        const api = new JournalApi(SESSION.serverUrl, SESSION.token);
+        const previousFetch = globalThis.fetch;
+        const fetch = jest.fn().mockImplementation(async () => ({
+            status: 200,
+            headers: new Headers(),
+            arrayBuffer: async () => new TextEncoder().encode('{"missions":[null]}').buffer,
+        }));
+        globalThis.fetch = fetch;
+        Object.assign(client, {
+            api: {
+                missions: api.missions.bind(api),
+                items: jest.fn().mockResolvedValue({ items: [trackerItem()], next_cursor: null }),
+                contacts: jest.fn().mockResolvedValue([]),
+                grants: jest.fn().mockResolvedValue([]),
+                personRooms: jest.fn().mockResolvedValue([]),
+                sessionShares: jest.fn().mockResolvedValue([]),
+                projects: jest.fn().mockResolvedValue({ projects: [] }),
+            },
+        });
+        try {
+            patch(client, { trackerView: { open: true, view: "inbox" } });
+            rendered = await renderClient(client);
+            expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/missions"))).toHaveLength(1);
+            expect(client.getSnapshot().missions).toBeUndefined();
+            expect(client.getSnapshot().missionsError).toBeTruthy();
+            expect(rendered.container.querySelector('[data-nav="projects"]')).not.toBeNull();
+            expect(rendered.container.querySelector('[data-nav="decisions"] .mj_NavRail_badge')?.textContent).toBe("1");
+            expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+            await act(async () => button(rendered!.container, "Filter For you").click());
+            expect(client.getSnapshot().inboxPeople).toBeNull();
+            expect(rendered.container.querySelectorAll(".mj_TrackerItemRow")).toHaveLength(1);
+            expect(document.querySelector(".mj_InboxContext_choice")?.textContent).toContain("All");
+        } finally {
+            globalThis.fetch = previousFetch;
+        }
     });
 
     it("badges Projects in the rail with what needs the user across the missions", async () => {

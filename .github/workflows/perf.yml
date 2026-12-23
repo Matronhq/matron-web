@@ -33,6 +33,7 @@ jobs:
       - run: npm ci --omit=optional --no-audit --no-fund
         working-directory: .perf/matron-journal
       - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:pwa-update
       - run: pnpm build
       - run: node scripts/perf/run.mjs --scale=ci --runs=3 --budget=scripts/perf/budget.json --out=perf-results.json
         env:
