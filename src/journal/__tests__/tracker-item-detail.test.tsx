@@ -1582,7 +1582,7 @@ describe("ItemDetail spawn consent", () => {
         const client = fakeClient();
         client.spawnConsentRows.mockResolvedValue(rows());
         client.answerSpawnConsent.mockRejectedValueOnce(
-            new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" }),
+            new JournalApiError("blocked", 422, "continuation_blocked", undefined, { detail: "continuation_blocked" }),
         );
         const { container } = await render(client, consentItem());
 

@@ -521,7 +521,9 @@ describe("agent_spawn answer flow", () => {
 
     it("shows the resolved-expired copy immediately on a 409 (already answered elsewhere or expired)", async () => {
         const client = signedInClient();
-        jest.spyOn(client, "answerAgentSpawn").mockRejectedValue(new JournalApiError("conflict", 409));
+        jest.spyOn(client, "answerAgentSpawn").mockRejectedValue(
+            new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" }),
+        );
         rendered = await renderEventContent(client, spawnCardEvent());
         const card = rendered.container.querySelector(".mj_PromptCard_spawn")!;
 
@@ -537,7 +539,9 @@ describe("agent_spawn answer flow", () => {
         const answer = jest
             .spyOn(client, "answerAgentSpawn")
             .mockRejectedValueOnce(
-                new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" }),
+                new JournalApiError("blocked", 422, "continuation_blocked", undefined, {
+                    detail: "continuation_blocked",
+                }),
             )
             .mockResolvedValueOnce(undefined);
         rendered = await renderEventContent(client, spawnCardEvent());

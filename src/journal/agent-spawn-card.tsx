@@ -78,10 +78,9 @@ const noopAgentSpawnOpen = (): void => undefined;
 // Local state machine (§ design "Resolution state"): idle -> sending -> {resolved via the
 // DURABLE spawn_outcome event | retryable after PROMPT_REPLY_CONFIRMATION_TIMEOUT_MS with no
 // durable event, mirroring PromptCard's confirmation-timeout treatment}. A tap's own POST can
-// also fail synchronously: 409 (except a temporarily blocked launch) and 404 (row gone) resolve
-// the card immediately with local copy; any other failure (network/transport) goes straight to
-// the retryable state. The `outcome` prop (derived from journaled events, no local persistence)
-// always wins over local phase — a durable resolution can arrive from another device at any time.
+// also fail synchronously. A 409 or 404 resolves the card immediately. A temporarily
+// blocked launch (422) keeps the card answerable for retry or denial. The journaled
+// outcome always wins over local phase, including answers from another device.
 // The card's "Runs" line: the agent, model and effort the child will start with (journal
 // protocol.md "What will run"). A value taken from the target box's defaults is marked "(box
 // default)" — once, after the first value, when all of them came from the box; else on each.
@@ -206,9 +205,14 @@ export function AgentSpawnCard({
                 // A newer attempt (retry, or another tab) has already moved the phase on —
                 // this settlement is stale and must not touch state.
                 if (!mountedRef.current || attemptId !== attemptIdRef.current) return;
-                if (error instanceof JournalApiError && error.status === 409) {
-                    setLocalPhase(error.body?.detail === "continuation_blocked" ? "blocked" : "already-answered");
-                } else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
+                if (error instanceof JournalApiError && error.status === 409) setLocalPhase("already-answered");
+                else if (error instanceof JournalApiError && error.status === 404) setLocalPhase("gone");
+                else if (
+                    error instanceof JournalApiError &&
+                    error.status === 422 &&
+                    error.body?.detail === "continuation_blocked"
+                )
+                    setLocalPhase("blocked");
                 // A spawn onto a protected box: approving it needs the user's approval key, which
                 // only the iPhone and Mac apps hold. Deny still works here.
                 else if (
