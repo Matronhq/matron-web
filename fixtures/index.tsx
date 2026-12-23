@@ -1442,12 +1442,13 @@ if (trackerMode === "projects" || trackerMode === "project" || trackerMode === "
 
 if (trackerMode === "memories" || trackerMode === "memory") {
     const now = Date.now();
-    const memory = (name: string, type: string, description: string, body: string, ago: number) => ({
+    const memory = (name: string, type: string, description: string, body: string, ago: number, scope = "global") => ({
         id: `me_${name}`,
         name,
         type,
         description,
         body,
+        scope,
         origin_convo_id: "c1",
         origin_device_id: 1,
         created_by: "agent",
@@ -1469,8 +1470,16 @@ if (trackerMode === "memories" || trackerMode === "memory") {
             "The style guide lives in docs/style.md; follow it for new code.",
             "",
             86_400_000,
+            "repo:web-app",
         ),
-        memory("lint-before-commit", "feedback", "Run the linter before every commit.", "", 2 * 86_400_000),
+        memory(
+            "lint-before-commit",
+            "feedback",
+            "Run the linter before every commit.",
+            "",
+            2 * 86_400_000,
+            "coordinator,box:birch",
+        ),
     ];
     const stub = client as unknown as Record<string, unknown>;
     for (const name of ["loadInbox", "loadMissions", "loadItem", "loadMemories", "loadMission"]) {
@@ -1480,10 +1489,197 @@ if (trackerMode === "memories" || trackerMode === "memory") {
     tracker.memories = memories;
     tracker.trackerView =
         trackerMode === "memory"
-            ? { open: true, view: "memories", selectedMemoryName: "full-pr-urls" }
+            ? { open: true, view: "memories", selectedMemoryName: fixtureParams.get("memory") ?? "full-pr-urls" }
             : { open: true, view: "memories" };
 }
 
+// ?tracker=filter: For you with overlapping people/project memberships, all synthetic.
+if (trackerMode === "filter") {
+    const now = Date.now();
+    const item = (num: number, title: string, body: string, over: Partial<TrackerItem> = {}): TrackerItem => ({
+        id: `sample-item-${num}`,
+        num,
+        title,
+        body,
+        kind: "question",
+        state: "open",
+        awaiting: "user",
+        resolution: null,
+        rank: num,
+        labels: [],
+        links: [],
+        supersedes: null,
+        origin_convo_id: "c1",
+        created_by: "agent",
+        created_at: now - num * 60_000,
+        updated_at: now - num * 60_000,
+        closed_at: null,
+        mission_id: null,
+        mission_num: null,
+        comment_count: 0,
+        last_comment_at: null,
+        attachments: [],
+        has_image: false,
+        ...over,
+    });
+    const studio = { mission_id: "studio-mission", mission_num: 1 };
+    const docs = { mission_id: "docs-mission", mission_num: 2 };
+    const mission = (id: string, num: number, title: string, project_id: string): Mission => ({
+        id,
+        num,
+        title,
+        project_id,
+        state: "open",
+        body: "",
+        close_summary: null,
+        closed_by: null,
+        closed_over_open_items: 0,
+        origin_convo_id: "c1",
+        created_by: "agent",
+        created_at: now,
+        updated_at: now,
+        last_milestone_at: null,
+        closed_at: null,
+        open_items: 3,
+        needs_you: 2,
+        conversations: 1,
+        milestones: 0,
+        last_milestone: null,
+    });
+    const project = (id: string, num: number, title: string): Project => ({
+        id,
+        num,
+        title,
+        state: "open",
+        body: "",
+        status: null,
+        status_by: null,
+        status_updated_at: null,
+        created_at: now,
+        updated_at: now,
+        missions: { running: 1, waiting: 0, idle: 0, quiet: 0, closed: 0 },
+        needs_you: 2,
+        open_items: 3,
+        last_activity_at: now,
+    });
+    state.conversations = [
+        {
+            ...conversations[0],
+            id: "c1",
+            title: "Studio planning",
+            snippet: "Draft ready to review",
+            created_at: now - 600_000,
+        },
+        {
+            ...conversations[1],
+            id: "c2",
+            title: "Documentation",
+            snippet: "Updated the introduction",
+            created_at: now - 900_000,
+        },
+        {
+            ...conversations[2],
+            id: "c3",
+            title: "Weekly notes",
+            snippet: "A few things to review",
+            created_at: now - 1_200_000,
+        },
+    ];
+    state.selectedConversationId = undefined;
+    state.inboxItems = [
+        item(1, "Choose a colour palette", "Two options are ready for review.", studio),
+        item(2, "Approve the homepage layout", "The revised layout fits smaller screens.", studio),
+        item(3, "Review the introduction", "The first draft is ready.", { ...docs, origin_convo_id: "c2" }),
+        item(4, "Confirm the illustration style", "Should we use the simpler version?", studio),
+        item(5, "Read the weekly summary", "All scheduled work is complete.", {
+            kind: "notice",
+            actions: ["Seen"],
+            origin_convo_id: "c3",
+        }),
+        item(6, "Pick examples for the guide", "Three examples are ready.", { ...docs, origin_convo_id: "c2" }),
+        item(7, "Choose a meeting time", "Morning or afternoon?", { contributor: { name: "sam", via: "user" } }),
+        item(8, "Refresh the sample gallery", "Prepare the new thumbnails.", {
+            ...studio,
+            awaiting: "agent",
+            kind: "task",
+            labels: ["spare-allowance"],
+        }),
+        item(9, "Check the glossary", "Review the latest terms.", {
+            ...docs,
+            awaiting: "agent",
+            kind: "task",
+            labels: ["spare-allowance"],
+        }),
+    ];
+    state.inboxDone = {
+        loaded: true,
+        items: [
+            item(10, "Review initial sketches", "Reviewed.", {
+                ...studio,
+                state: "closed",
+                awaiting: null,
+                resolution: "done",
+            }),
+            item(11, "Confirm the writing style", "Agreed.", {
+                ...docs,
+                state: "closed",
+                awaiting: null,
+                resolution: "done",
+            }),
+            item(12, "Check the weekly notes", "Read.", { state: "closed", awaiting: null, resolution: "done" }),
+        ],
+        nextCursor: null,
+        loading: false,
+    };
+    state.missions = [
+        mission("studio-mission", 1, "Studio planning", "studio"),
+        mission("docs-mission", 2, "Documentation", "docs"),
+    ];
+    state.projects = [project("studio", 1, "North Studio"), project("docs", 2, "Docs site")];
+    state.inboxPeople = {
+        missions: state.missions,
+        projects: state.projects,
+        contacts: [
+            { id: "sam", address: "sam", peer_user: "sam", display_name: "Sam", state: "active" },
+            { id: "ines", address: "ines", peer_user: "ines", display_name: "Ines", state: "active" },
+        ],
+        grants: [
+            {
+                id: "share-sam",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "studio-mission",
+                contact_id: "sam",
+                level: "read",
+                state: "active",
+            },
+            {
+                id: "share-ines",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "docs-mission",
+                contact_id: "ines",
+                level: "contribute",
+                state: "active",
+            },
+            {
+                id: "share-both",
+                direction: "out",
+                subject_kind: "mission",
+                subject_id: "studio-mission",
+                contact_id: "ines",
+                level: "read",
+                state: "active",
+            },
+        ],
+        rooms: [],
+        sessionShares: [],
+    };
+    state.trackerView = { open: true, view: "inbox" };
+    const stub = client as unknown as Record<string, unknown>;
+    for (const name of ["loadInbox", "loadMissions", "loadInboxContext", "loadInboxDone"])
+        stub[name] = async () => undefined;
+}
 if (trackerMode === "inbox" || trackerMode === "item") {
     const day = 86_400_000;
     const now = Date.now();
@@ -1583,9 +1779,15 @@ if (trackerMode === "inbox" || trackerMode === "item") {
         } as (typeof items)[number],
     );
     // ?consentrows=1: consent requests waiting on the user, each answered from its own row.
+    // With ?stepup=1 the chat and spawn asks are aimed at a protected box: their Approve needs the
+    // approval key, which only the iPhone and Mac apps hold.
     if (fixtureParams.has("consentrows")) {
+        const stepUp = fixtureParams.has("stepup");
+        const consentOf: Record<number, string> = { 1901: "chat", 1902: "spawn", 1903: "transfer" };
         const ask = (num: number, title: string, body: string, origin: string): (typeof items)[number] =>
             ({
+                consent: consentOf[num],
+                ...(stepUp && num !== 1903 ? { step_up: true, subject: { op: consentOf[num], box: "box-a" } } : {}),
                 ...baseItem,
                 id: `it_${num}`,
                 num,
@@ -1658,14 +1860,24 @@ if (trackerMode === "inbox" || trackerMode === "item") {
         // ?actions=offered|chosen: the item's own one-tap answers under its body, untapped or with
         // the user's choice marked (the item then waits on the agent).
         const actionsParam = fixtureParams.get("actions");
+        // ?actions=stepup: the item's answers need the approval key, so they are shown but not
+        // tappable here.
         const itemActions =
-            actionsParam === "offered" || actionsParam === "chosen"
+            actionsParam === "stepup"
                 ? {
-                      actions: ["Confirm the order", "Discuss first"],
-                      chosen_action: actionsParam === "chosen" ? "Confirm the order" : null,
-                      awaiting: actionsParam === "chosen" ? "agent" : "user",
+                      actions: ["Merge", "Hold"],
+                      chosen_action: null,
+                      awaiting: "user",
+                      step_up: true,
+                      subject: { op: "merge" },
                   }
-                : {};
+                : actionsParam === "offered" || actionsParam === "chosen"
+                  ? {
+                        actions: ["Confirm the order", "Discuss first"],
+                        chosen_action: actionsParam === "chosen" ? "Confirm the order" : null,
+                        awaiting: actionsParam === "chosen" ? "agent" : "user",
+                    }
+                  : {};
         tracker.trackerItem = {
             item: { ...items[0], working, ...itemActions },
             comments: [
@@ -1780,6 +1992,82 @@ if (trackerMode === "inbox" || trackerMode === "item") {
                     : []),
             ],
         };
+        // ?multiselect=open|answered: a multi-select question, its labels as tick rows with a Send,
+        // unanswered or with the user's latest answer ticked and their answer in the thread. A
+        // follow-up comment asks a second multi-select question of its own.
+        const multiParam = fixtureParams.get("multiselect");
+        if (multiParam === "open" || multiParam === "answered") {
+            const answered = multiParam === "answered";
+            const areas = ["Docs", "Billing", "Search", "Onboarding emails"];
+            const checks = ["Unit tests", "Lint", "Visual diff"];
+            tracker.trackerItem = {
+                item: {
+                    ...items[0],
+                    id: "it_1755",
+                    title: "Which areas should the next release cover?",
+                    body: "Tick every area you want in this release; the rest move to the next one.",
+                    actions: areas,
+                    multi_select: true,
+                    chosen_action: answered ? "Docs" : null,
+                    chosen_actions: answered ? ["Docs", "Search"] : [],
+                    awaiting: answered ? "agent" : "user",
+                    has_image: false,
+                    working: null,
+                },
+                comments: [
+                    {
+                        id: "cm_m1",
+                        item_id: "it_1755",
+                        author: "agent",
+                        device_id: 2,
+                        kind: "comment",
+                        body: "And which checks should gate the release build?",
+                        attachments: [],
+                        meta: null,
+                        created_at: now - 30 * 60_000,
+                        device_name: "box-a",
+                        convo_id: "c1",
+                        convo_title: "Release planning",
+                        actions: checks,
+                        multi_select: true,
+                        chosen_action: answered ? "Unit tests" : null,
+                        chosen_actions: answered ? ["Unit tests", "Visual diff"] : [],
+                    },
+                    ...(answered
+                        ? [
+                              {
+                                  id: "cm_m2",
+                                  item_id: "it_1755",
+                                  author: "user",
+                                  device_id: 1,
+                                  kind: "comment",
+                                  body: "Docs, Search",
+                                  attachments: [],
+                                  meta: null,
+                                  created_at: now - 12 * 60_000,
+                                  action: "Docs",
+                                  selected: ["Docs", "Search"],
+                                  reply_to: null,
+                              },
+                              {
+                                  id: "cm_m3",
+                                  item_id: "it_1755",
+                                  author: "user",
+                                  device_id: 1,
+                                  kind: "comment",
+                                  body: "Unit tests, Visual diff",
+                                  attachments: [],
+                                  meta: null,
+                                  created_at: now - 11 * 60_000,
+                                  action: "Unit tests",
+                                  selected: ["Unit tests", "Visual diff"],
+                                  reply_to: "cm_m1",
+                              },
+                          ]
+                        : []),
+                ],
+            };
+        }
         // ?consent=waiting|missing|started|elsewhere: a spawn consent item with the ask's card
         // answerable inside it, its card not synced yet, started (closed, with the outcome), or
         // closed with no outcome here (answered on another device). Approve never settles, so a

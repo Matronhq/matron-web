@@ -114,8 +114,8 @@ describe("Notice items", () => {
         const answered = (): TrackerItem =>
             trackerItem({ id: "it_1", num: 1, title: "Pick a colour", state: "closed", resolution: "answered" });
         const openDone = async (container: HTMLElement): Promise<void> => {
-            const tab = [...container.querySelectorAll<HTMLButtonElement>(".mj_TrackerToggleTab")].find(
-                (button) => button.textContent === "Done",
+            const tab = [...container.querySelectorAll<HTMLButtonElement>(".mj_TrackerToggleTab")].find((button) =>
+                button.textContent?.startsWith("Done "),
             )!;
             await act(async () => tab.click());
         };

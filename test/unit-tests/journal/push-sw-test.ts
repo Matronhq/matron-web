@@ -155,7 +155,7 @@ function worker() {
             listeners.set(type, listener);
         },
     } satisfies ServiceWorkerScopeLike;
-    installPushHandlers(scope);
+    installPushHandlers(scope, "0123abcd:abcd1234");
     async function fire(type: string, fields: Partial<WorkerEventLike> = {}) {
         const pending: Promise<unknown>[] = [];
         listeners.get(type)?.({
@@ -234,11 +234,17 @@ it("click opens a window when there are none", async () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(scope.clients.openWindow).toHaveBeenCalledWith(scopeUrl + "#convo=c1");
 });
-it("installs and activates immediately without fetch or caching handlers", async () => {
-    const { scope, listeners, fire } = worker();
+it("accepts only a reload request for its own entry version and claims on activation", async () => {
+    const { scope, win, listeners, fire } = worker();
     await fire("install");
+    expect(scope.skipWaiting).not.toHaveBeenCalled();
+    await fire("message", { data: { type: "ACTIVATE_VERSION", version: "0123abcd:aaaa0000" }, source: win });
+    expect(scope.skipWaiting).not.toHaveBeenCalled();
+    expect(win.postMessage).not.toHaveBeenCalled();
+    await fire("message", { data: { type: "ACTIVATE_VERSION", version: "0123abcd:abcd1234" }, source: win });
     await fire("activate");
     expect(scope.skipWaiting).toHaveBeenCalledTimes(1);
+    expect(win.postMessage).toHaveBeenCalledWith({ type: "APP_VERSION_READY", version: "0123abcd:abcd1234" });
     expect(scope.clients.claim).toHaveBeenCalledTimes(1);
-    expect([...listeners.keys()].sort()).toEqual(["activate", "install", "notificationclick", "push"]);
+    expect([...listeners.keys()].sort()).toEqual(["activate", "message", "notificationclick", "push"]);
 });

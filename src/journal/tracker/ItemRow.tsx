@@ -31,6 +31,8 @@ import {
     closedStatusLabel,
     contributorWords,
     isAffirmativeAnswer,
+    needsApprovalKey,
+    APPROVE_ON_DEVICE,
     rowConsentAnswers,
 } from "./format";
 import { CommentBubbleGlyph, ImagePlaceholderGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
@@ -47,6 +49,7 @@ export const ItemRow = React.memo(function ItemRow({
     onAnswer,
     answerBusy = false,
     describedBy,
+    contextReason,
 }: {
     item: TrackerItem;
     scope?: "chat" | "all";
@@ -65,6 +68,8 @@ export const ItemRow = React.memo(function ItemRow({
     answerBusy?: boolean;
     /** Id of an extra description for the row button (e.g. a keyboard hint). */
     describedBy?: string;
+    /** Why this row matches the selected For you context, if any. */
+    contextReason?: string;
 }): React.ReactElement {
     const notice = item.kind === "notice";
     // A notice awaiting the user is still in "Needs you", but it is not the urgent orange state.
@@ -95,6 +100,7 @@ export const ItemRow = React.memo(function ItemRow({
         origin ? `from ${origin}` : "",
         by ? `by ${by}` : "",
         itemStatusText(item),
+        contextReason,
     ]
         .filter(Boolean)
         .join(", ");
@@ -134,6 +140,9 @@ export const ItemRow = React.memo(function ItemRow({
                         </span>
                     ) : null}
                 </span>
+                {contextReason ? (
+                    <span className="mj_TrackerItemRow_origin mj_TrackerContextReason">{contextReason}</span>
+                ) : null}
             </span>
             {item.has_image ? (
                 <span className="mj_TrackerItemRow_thumb" aria-hidden="true">
@@ -147,18 +156,26 @@ export const ItemRow = React.memo(function ItemRow({
             <div className="mj_TrackerItemRow_wrap mj_TrackerItemRow_answerWrap">
                 {row}
                 <div className="mj_TrackerItemRow_answers" role="group" aria-label={`Answer number ${item.num}`}>
-                    {answers.map((label) => (
-                        <button
-                            key={label}
-                            type="button"
-                            className={`mj_TrackerAction${isAffirmativeAnswer(label) ? " mj_TrackerAction_affirmative" : ""}`}
-                            aria-label={`${label}, number ${item.num}`}
-                            disabled={answerBusy}
-                            onClick={() => onAnswer?.(item.num, label)}
-                        >
-                            {label}
-                        </button>
-                    ))}
+                    {answers.map((label) =>
+                        // An approval that needs the approval key is made on the iPhone or Mac: the
+                        // row says so where its Approve would be, and keeps its Decline.
+                        needsApprovalKey(item, label) ? (
+                            <span key={label} className="mj_TrackerItemRow_keyNote">
+                                {APPROVE_ON_DEVICE}
+                            </span>
+                        ) : (
+                            <button
+                                key={label}
+                                type="button"
+                                className={`mj_TrackerAction${isAffirmativeAnswer(label) ? " mj_TrackerAction_affirmative" : ""}`}
+                                aria-label={`${label}, number ${item.num}`}
+                                disabled={answerBusy}
+                                onClick={() => onAnswer?.(item.num, label)}
+                            >
+                                {label}
+                            </button>
+                        ),
+                    )}
                 </div>
             </div>
         );

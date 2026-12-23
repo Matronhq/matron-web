@@ -19,7 +19,7 @@ Please see LICENSE files in the repository root for full details.
  *   notification settings.
  */
 
-import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useId, useMemo, useSyncExternalStore } from "react";
 
 import type { MatronJournalClient } from "./client";
 import {
@@ -43,52 +43,7 @@ import {
 import { TaggedTitle } from "./SessionTag";
 import { formatRelativeTime } from "./tracker/format";
 import type { ClientState, Conversation } from "./types";
-import { useDismissablePopover } from "./use-dismissable-popover";
-
-/** Arrow keys walk the menu's items, Home and End jump to the ends; Escape closes it and gives focus back to the opener. */
-function onMenuKeyDown(
-    event: React.KeyboardEvent<HTMLElement>,
-    close: () => void,
-    openerRef: React.RefObject<HTMLButtonElement | null>,
-): void {
-    const items = Array.from(
-        event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
-    );
-    const index = items.findIndex((item) => item === document.activeElement);
-    if (event.key === "Home" || event.key === "End") {
-        event.preventDefault();
-        items[event.key === "Home" ? 0 : items.length - 1]?.focus();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        const next = index === -1 ? (step === 1 ? 0 : items.length - 1) : (index + step + items.length) % items.length;
-        items[next]?.focus();
-    } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-        openerRef.current?.focus();
-    }
-}
-
-/** A click-opened header menu: its opener, and its panel while open. */
-function useHeaderMenu(): {
-    open: boolean;
-    setOpen: React.Dispatch<React.SetStateAction<boolean>>;
-    close: () => void;
-    openerRef: React.RefObject<HTMLButtonElement | null>;
-    panelRef: React.RefObject<HTMLDivElement | null>;
-} {
-    const [open, setOpen] = useState(false);
-    const openerRef = useRef<HTMLButtonElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
-    const close = useCallback(() => setOpen(false), []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    useLayoutEffect(() => {
-        if (open) panelRef.current?.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')?.focus();
-    }, [open]);
-    return { open, setOpen, close, openerRef, panelRef };
-}
+import { useHeaderMenu } from "./use-dismissable-popover";
 
 /** What a screen reader reads for a room row: the button's label replaces its content, so the
  *  muted mark and the time go in here too. The peers line stays as its description. */
@@ -198,36 +153,24 @@ export function RoomsControl({
     conversation: Conversation;
 }): React.ReactElement | null {
     const rooms = useConversationRooms(state, conversation.id);
-    const { open, setOpen, close, openerRef, panelRef } = useHeaderMenu();
+    const { open, close, openingProps, panelProps, onBlur } = useHeaderMenu(true);
     const label = roomsLabel(rooms.length);
     if (!label) return null;
     return (
-        <div
-            className="mj_RoomsControl"
-            onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
-        >
+        <div className="mj_RoomsControl" onBlur={onBlur}>
             <button
-                ref={openerRef}
                 type="button"
                 className="mj_RoomsControl_trigger"
                 aria-label={roomsAccessibilityLabel(rooms.length)}
                 title="Agent chat rooms this conversation is in"
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 {label}
             </button>
             {open && (
-                <div
-                    ref={panelRef}
-                    className="mj_HeaderMenu mj_RoomsMenu"
-                    role="menu"
-                    aria-label="Agent chat rooms"
-                    onKeyDown={(event) => onMenuKeyDown(event, close, openerRef)}
-                >
+                <div className="mj_HeaderMenu mj_RoomsMenu" role="menu" aria-label="Agent chat rooms" {...panelProps}>
                     <RoomsMenuItems
                         client={client}
                         state={state}
@@ -344,38 +287,26 @@ export function ConvoNotifyBell({
 }): React.ReactElement | null {
     const notifier = notificationsFor(client);
     const settings = useSyncExternalStore(notifier.subscribeSettings, notifier.getSettingsSnapshot);
-    const { open, setOpen, close, openerRef, panelRef } = useHeaderMenu();
+    const { open, close, openerRef, openingProps, panelProps, onBlur } = useHeaderMenu(true);
     if (!settings.view) return null;
     const silenced = convoNotifyState(settings.view, convoId, settings.now).silenced;
     if (onlyWhenSilenced && !silenced && !open) return null;
     const label = silenced ? "Notifications off for this conversation" : "Notifications";
     return (
-        <div
-            className="mj_NotifyBell"
-            onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
-        >
+        <div className="mj_NotifyBell" onBlur={onBlur}>
             <button
-                ref={openerRef}
                 type="button"
                 className={`mj_IconButton mj_NotifyBell_trigger${silenced ? " mj_NotifyBell_trigger_silenced" : ""}`}
                 aria-label={label}
                 title={label}
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 {silenced ? <BellSlashIcon aria-hidden /> : <BellIcon aria-hidden />}
             </button>
             {open && (
-                <div
-                    ref={panelRef}
-                    className="mj_HeaderMenu mj_NotifyMenu"
-                    role="menu"
-                    aria-label="Notifications"
-                    onKeyDown={(event) => onMenuKeyDown(event, close, openerRef)}
-                >
+                <div className="mj_HeaderMenu mj_NotifyMenu" role="menu" aria-label="Notifications" {...panelProps}>
                     <NotifyMenuItems
                         client={client}
                         convoId={convoId}

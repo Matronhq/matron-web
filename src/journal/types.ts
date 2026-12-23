@@ -5,7 +5,9 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import type { Contact } from "./contacts";
 import type { CoordinatorDecision } from "./coordinator-consent";
+import type { PasskeyView } from "./passkeys";
 import type { Routine } from "./routines";
 
 export const MESSAGE_EVENT_TYPES = new Set([
@@ -219,6 +221,7 @@ export interface Conversation {
     /** The agent box that manages this conversation (`GET /snapshot`); null for legacy rows. */
     agent_device_id?: number | null;
     last_ts?: number;
+    /** -1 when unknown: a snapshot row with unread messages, as the journal sends no read point. */
     read_up_to_seq: number;
     /** A room's owner plus joined participant device ids (`/snapshot`, membership `convo_meta`);
      *  absent on a conversation that was never an agent-chat room. */
@@ -411,6 +414,9 @@ export interface JournalControlFrame {
     coordinator_convo_id?: unknown;
     /** hello_ok: archive changes since the hello's `archive_since`; absent on an older journal. */
     archive?: unknown;
+    /** hello_ok: marked-unread changes since the hello's `unread_marks_since`; absent on an older
+     *  journal. */
+    unread_marks?: unknown;
 }
 
 export interface JournalRpcFrame {
@@ -517,9 +523,10 @@ export interface JournalPinsFrame {
     pins: unknown;
 }
 
-// Journal archive fan-out (client sockets only): archive/unarchive changes, the sweep's included.
+// Journal-synced set fan-out (client sockets only): archive/unarchive changes, the sweep's
+// included, and marked-unread changes, a read marker's clears included.
 export interface JournalArchiveFrame {
-    kind: "archive";
+    kind: "archive" | "unread_marks";
     changes: unknown;
     at?: unknown;
 }
@@ -535,7 +542,8 @@ export type ServerFrame =
     | JournalDefaultsFrame
     | JournalBoxDefaultsFrame
     | JournalPinsFrame
-    | JournalArchiveFrame;
+    | JournalArchiveFrame
+    | { kind: "people"; event: "changed" };
 
 export interface SessionStatus {
     // MCP extras the process was spawned with. Absent on older bridges means unknown; [] means none.
@@ -632,6 +640,8 @@ export interface PendingMessage {
     filename?: string;
     size?: number;
     contentType?: string;
+    /** Set only on picked audio files; absent for recordings and legacy rows. */
+    asFile?: boolean;
     caption?: string;
     blobRef?: string | null;
     attachState?: "uploading" | "sending" | "error";
@@ -692,6 +702,8 @@ export interface ComposerAttachment {
 /** The loaded part of For you's Done list. `error` is the last load's failure; the rows it could
  *  not replace stay. */
 export interface InboxDone {
+    /** False until the first page succeeds. */
+    loaded: boolean;
     items: TrackerItem[];
     nextCursor: string | null;
     loading: boolean;
@@ -772,6 +784,8 @@ export interface ClientState {
     /** Each conversation's attachment tray, by conversation id; a conversation with none has no key. */
     composerAttachments: Record<string, ComposerAttachment[]>;
     sendTick: number;
+    /** The newest event seq when `sendTick` last moved: replies after it are new since the send. */
+    sendAfterSeq: number;
     // A row the open timeline should scroll to and flash once it renders (a search hit, a
     // milestone, "jump to my last message"). Set by client.focusMessage after the history holding
     // `seq` has loaded; the timeline clears it by `token` once it has landed.
@@ -801,6 +815,8 @@ export interface ClientState {
     subChatPane?: { parentId: string; childId: string };
     missions?: Mission[];
     inboxItems?: TrackerItem[];
+    /** Batch context for For you; null when a source could not be loaded. */
+    inboxPeople?: (InboxPeople & { missions: Mission[]; projects: Project[] }) | null;
     /** For you's Done tab: closed questions, decisions and notices, newest first. Undefined until
      *  the tab is first opened; `nextCursor` null = everything is loaded. */
     inboxDone?: InboxDone;
@@ -874,6 +890,25 @@ export interface ClientState {
     /** Settings → Coordinator: whether the Coordinator may answer chat and spawn asks (`consent`
      *  on GET /coordinator). `enabled` undefined = not known yet, or a journal without the switch. */
     coordinatorConsent?: { enabled?: boolean; error?: string };
+    /** Settings → Coordinator: whether the Coordinator may also approve file transfers it had another
+     *  session send (`transfer_consent` on GET /coordinator). Same shape and rules as `coordinatorConsent`. */
+    coordinatorTransferConsent?: { enabled?: boolean; error?: string };
+    /** Whether the account has a live approval key (GET /approval-keys): the Coordinator and its
+     *  consent switches then change only with a signed approval, which this app cannot make.
+     *  Undefined = not known yet (or the read failed). */
+    approvalKeyLock?: boolean;
+    /** Set when a read of the approval-key state failed. Only meaningful while `approvalKeyLock` is
+     *  undefined; once the state is known it is not shown, and a later answer does not clear it. */
+    approvalKeysError?: string;
+    /** This browser's passkey for approvals, from the same read. Undefined = not known yet. */
+    passkey?: PasskeyView;
+    /** Set while a passkey step is running (the browser's prompt is up, or a request is being sent). */
+    passkeyBusy?: boolean;
+    /** The last passkey step that failed, in words. */
+    passkeyError?: string;
+    /** Items whose box checks approvals itself: the journal refused a passkey tap there, so their
+     *  buttons go back to "approve on your iPhone or Mac". */
+    passkeyRefusedItems?: ReadonlySet<string>;
     /** The user's Coordinator conversation (GET/PUT /coordinator `convo_id`, `hello_ok`
      *  `coordinator_convo_id`). Undefined = not known yet; null = none set. */
     coordinatorConvoId?: string | null;
@@ -1048,6 +1083,9 @@ export interface Memory {
     description: string;
     /** Markdown, ≤8192 bytes, may be empty. */
     body: string;
+    /** Which sessions see it: `global`, `coordinator`, `repo:<name>`, `box:<name>`, or a
+     *  comma-separated list of up to 8 of these. Absent on journals that predate scopes = global. */
+    scope?: string;
     origin_convo_id: string | null;
     origin_device_id: number | null;
     origin_private?: boolean;
@@ -1057,11 +1095,13 @@ export interface Memory {
     updated_at: number;
 }
 
-/** PUT /memories/:name body. Omitted `body` clears the stored body; omitted `type` keeps it. */
+/** PUT /memories/:name body. Omitted `body` clears the stored body; omitted `type` and `scope`
+ *  keep the stored ones (a new memory without a scope is global). */
 export interface MemoryWrite {
     description: string;
     body?: string;
     type?: MemoryType;
+    scope?: string;
 }
 
 /** `notice` is an FYI the user reads but does not decide: filed awaiting the user with a "Seen"
@@ -1092,7 +1132,10 @@ export interface Grant {
     subject_kind: "mission" | "project";
     level: "read" | "contribute" | "owner";
     state: "awaiting_owner" | "pending" | "active" | "declined" | "revoked" | "expired";
-    owner?: { user_id?: number; name?: string };
+    subject_id?: string | null;
+    contact_id?: string;
+    revoked_at?: number | null;
+    owner?: { user_id?: number | null; name?: string; address?: string };
     grantee?: { name?: string; address?: string };
     /** A raise of an active share waiting on its two yeses; null otherwise. */
     pending_level?: "read" | "contribute" | "owner" | null;
@@ -1102,6 +1145,26 @@ export interface Grant {
     copy_id?: string | null;
     /** On a hand-over: what the old owner keeps on the copy. */
     keep_level?: "read" | "contribute";
+}
+
+/** List rows used to resolve person-room and session consent links in For you. */
+export interface InboxPersonRoom {
+    id: string;
+    room_id: string | null;
+    person: string;
+}
+
+export interface InboxSessionShare {
+    id: string;
+    contact_id: string;
+    contact: string | null;
+}
+
+export interface InboxPeople {
+    contacts: Contact[];
+    grants: Grant[];
+    rooms: InboxPersonRoom[];
+    sessionShares: InboxSessionShare[];
 }
 
 /** `POST /grants/:id/answer` body. `exclude_media` is the owner's, on a hand-over only. */
@@ -1194,6 +1257,18 @@ export interface TrackerItem {
     actions?: string[];
     /** The action the user last tapped on the item itself ("Seen" on a notice they have read). */
     chosen_action?: string | null;
+    /** The item's `actions` are ticked together and sent as one answer (a list of checkboxes and a
+     *  Send button) instead of being one-tap buttons. Absent on a one-tap item and on a journal
+     *  that predates multi-select. */
+    multi_select?: boolean;
+    /** Every label of the user's latest answer on the item itself (a one-tap answer reads as one
+     *  label); `[]` before one. Absent on a journal that predates multi-select. */
+    chosen_actions?: string[];
+    /** The one of `actions` the agent would pick, drawn as the primary button; null or absent when
+     *  none (and on a journal that predates the field). */
+    recommended_action?: string | null;
+    /** One line on why, shown muted under the buttons; null when none was given. */
+    recommended_reason?: string | null;
     /** Null when the owning session is idle; absent on a journal that predates the field and on
      *  another person's item. */
     working?: TrackerWorking | null;
@@ -1201,6 +1276,15 @@ export interface TrackerItem {
     handover?: TrackerHandover | null;
     /** Filed by another person (or their agent) under a `contribute` share. */
     contributor?: TrackerContributor;
+    /** A tap on this item's buttons, or on any follow-up question in its thread, must be signed
+     *  with one of the account's approval keys. Absent on a journal that predates approval keys;
+     *  false on another person's view of the item. */
+    step_up?: boolean;
+    /** What the user signs over with such a tap, as short named lines; null when none was given. */
+    subject?: Record<string, string> | null;
+    /** The kind of request a consent item stands for (`spawn`, `chat`, `transfer`, …); null on an
+     *  ordinary item. Absent on a journal that predates the field. */
+    consent?: string | null;
 }
 
 export interface TrackerComment {
@@ -1218,10 +1302,21 @@ export interface TrackerComment {
     actions?: string[];
     /** The label of the user's latest tap on this comment's `actions`, null until one. */
     chosen_action?: string | null;
+    /** This comment's `actions` are ticked together and sent as one answer, as on an item. */
+    multi_select?: boolean;
+    /** Every label of the user's latest answer to this comment's `actions`; `[]` before one. */
+    chosen_actions?: string[];
+    /** The one of `actions` the agent would pick, drawn as the primary button; null or absent when
+     *  none (and on a journal that predates the field). */
+    recommended_action?: string | null;
+    /** One line on why, shown muted under the buttons; null when none was given. */
+    recommended_reason?: string | null;
     /** Set on the user's tap comment: the tapped label, and the id of the comment it answers
      *  (null when it answered the item's own buttons). */
     action?: string | null;
     reply_to?: string | null;
+    /** Set on the user's multi-select answer: every label ticked (`action` is the first). */
+    selected?: string[];
     /** Who wrote an agent's comment: the box's name, and the conversation its session writes from
      *  when the bridge named one. Absent on a journal that predates the fields; null on the user's
      *  own comments and wherever the journal cannot say. */
@@ -1236,15 +1331,23 @@ export interface TrackerComment {
     /** The id of the user's own reply this one is the edited version of: that reply was cancelled
      *  before it reached the agent and this one sent in its place, so the thread shows this reply
      *  alone. Absent on every other comment. */
-    replaces?: string;
+    replaces?: string; /** A tap on this comment's `actions` must be signed with an approval key. */
+    step_up?: boolean;
+    /** What the user signs over with such a tap; null when none was given. */
+    subject?: Record<string, string> | null;
 }
 
-/** `POST /items/:id/comments` body. `action` + `reply_to` is a tap on a comment's button. */
+/** `POST /items/:id/comments` body. `action` + `reply_to` is a tap on a comment's button;
+ *  `selected` (never with `action`) is a multi-select answer, with `reply_to` when it answers a
+ *  comment's question. */
 export interface TrackerCommentWrite {
     body?: string;
     attachments?: TrackerAttachment[];
     action?: string;
+    selected?: string[];
     reply_to?: string;
+    /** The signed approval of a tap on a question that needs the approval key. */
+    approval?: object;
 }
 
 /** `POST /items` body: a new item filed into the conversation `convo_id`. */
@@ -1653,6 +1756,11 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 
 export function asString(value: unknown, fallback = ""): string {
     return typeof value === "string" ? value : fallback;
+}
+
+/** The name a contact row leads with. Shared by the lazy settings and inbox surfaces. */
+export function contactName(contact: Contact): string {
+    return asString(contact.display_name).trim() || contact.peer_user || contact.address;
 }
 
 /**

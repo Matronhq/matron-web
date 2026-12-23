@@ -86,9 +86,10 @@ const AFFIRMATIVE_ANSWERS: ReadonlySet<string> = new Set(["Approve", "Accept"]);
  * The journal answers the tap exactly as the card. Empty for anything else.
  */
 export function rowConsentAnswers(
-    item: Pick<TrackerItem, "kind" | "state" | "awaiting" | "labels" | "actions">,
+    item: Pick<TrackerItem, "kind" | "state" | "awaiting" | "labels" | "actions" | "multi_select">,
 ): string[] {
     if (item.kind !== "question" || !needsUser(item) || !item.labels.includes(CONSENT_LABEL)) return [];
+    if (item.multi_select) return [];
     const actions = item.actions ?? [];
     return actions.length > 0 && actions.every((label) => ROW_ANSWERS.has(label)) ? actions : [];
 }
@@ -96,6 +97,83 @@ export function rowConsentAnswers(
 /** Whether a consent answer says yes, for the filled button. */
 export function isAffirmativeAnswer(label: string): boolean {
     return AFFIRMATIVE_ANSWERS.has(label);
+}
+
+/**
+ * The label the agent recommends among `actions` (the item's own, or one comment's), or null: none
+ * was given, the journal predates the field, the label is no longer offered, or the set is ticked
+ * rather than tapped. Narrowed with typeof because the field crosses a JSON boundary.
+ */
+export function recommendedAction(
+    row: Pick<TrackerItem, "recommended_action" | "multi_select">,
+    actions: readonly string[],
+): string | null {
+    const label = row.recommended_action;
+    if (typeof label !== "string" || row.multi_select === true) return null;
+    return actions.includes(label) ? label : null;
+}
+
+/** The one-line reason that goes with `recommendedAction`, or null. */
+export function recommendedReason(
+    row: Pick<TrackerItem, "recommended_action" | "recommended_reason" | "multi_select">,
+    actions: readonly string[],
+): string | null {
+    const reason = row.recommended_reason;
+    if (recommendedAction(row, actions) === null || typeof reason !== "string") return null;
+    return reason.trim() || null;
+}
+
+/**
+ * What a button that needs the user's approval key says in this app. Only the iPhone and Mac apps
+ * hold a key, so such a tap is made there.
+ */
+export const APPROVE_ON_DEVICE = "Approve on your iPhone or Mac";
+
+/**
+ * The line under a row of buttons some of which need the approval key: every one of them (a
+ * step-up question), or only the yes of a consent request, whose decline still works here.
+ */
+export function approvalKeyNote(everyButton: boolean): string {
+    return everyButton
+        ? "This needs your approval key. Answer it on your iPhone or Mac."
+        : "Approving needs your approval key. Approve on your iPhone or Mac, or decline here.";
+}
+
+// The consent requests whose approval the journal can ask to be signed: an agent's session start,
+// chat invite or file transfer aimed at a protected box.
+const SIGNED_CONSENT: ReadonlySet<string> = new Set(["spawn", "chat", "transfer"]);
+
+/**
+ * Whether tapping `label` needs a signature from one of the account's approval keys, which this app
+ * cannot make. A step-up item covers every button in its thread (its own, and every follow-up
+ * question's); a step-up comment covers its own buttons. On a consent request only the yes needs a
+ * signature: a decline never does.
+ */
+export function needsApprovalKey(
+    item: Pick<TrackerItem, "step_up" | "consent">,
+    label: string,
+    comment?: Pick<TrackerComment, "step_up"> | null,
+): boolean {
+    if (item.step_up !== true && comment?.step_up !== true) return false;
+    if (!comment && item.consent && SIGNED_CONSENT.has(item.consent)) return isAffirmativeAnswer(label);
+    return true;
+}
+
+/**
+ * Every label of the user's latest answer to an item's or a comment's `actions`, in the order they
+ * are offered. A journal that predates multi-select sends only `chosen_action`, which reads as a
+ * one-label answer. Labels no longer offered are dropped, so nothing withdrawn is shown as chosen.
+ */
+export function chosenLabels(
+    answered: { chosen_actions?: string[]; chosen_action?: string | null },
+    offered: string[],
+): string[] {
+    const chosen = Array.isArray(answered.chosen_actions)
+        ? answered.chosen_actions
+        : answered.chosen_action
+          ? [answered.chosen_action]
+          : [];
+    return offered.filter((label) => chosen.includes(label));
 }
 
 /**
@@ -295,16 +373,22 @@ export function oneLine(text: string): string {
 
 const SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
-/** Human-readable byte size. 0 → "0 B"; keeps one decimal above KB (e.g. "1.4 MB"). */
+/** Human-readable byte size. 0 → "0 B"; keeps one decimal above KB (e.g. "1.5 MB"). */
 export function humanizeSize(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
     let value = bytes;
     let unit = 0;
-    while (value >= 1024 && unit < SIZE_UNITS.length - 1) {
-        value /= 1024;
+    while (value >= 1000 && unit < SIZE_UNITS.length - 1) {
+        value /= 1000;
         unit += 1;
     }
-    const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    let rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    // Rounding can reach 1000 (999,960 B → 1000 KB); roll over to the next unit.
+    while (rounded >= 1000 && unit < SIZE_UNITS.length - 1) {
+        value /= 1000;
+        unit += 1;
+        rounded = Math.round(value * 10) / 10;
+    }
     return `${rounded} ${SIZE_UNITS[unit]}`;
 }
 

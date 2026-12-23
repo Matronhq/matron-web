@@ -22,7 +22,7 @@ import {
     type InviteAskAnswer,
     type InviteAskDecision,
 } from "./contacts";
-import { InviteLinkView } from "./PeopleSettings";
+import { InviteLinkView } from "./ContactInviteSheets";
 import type { TrackerItem } from "./types";
 
 type InviteAskPhase =

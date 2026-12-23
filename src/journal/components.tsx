@@ -21,6 +21,8 @@ import { createPortal } from "react-dom";
 
 import matronLogo from "../../res/matron-logo-simple.svg";
 import { namedPastedFiles } from "./pasted-files";
+import { PasskeyPrompt } from "./PasskeySettings";
+import { UpdatePrompt } from "./update-check";
 import { leaveResetPage, takeResetLink, useForgotPasswordEnabled } from "./reset-link";
 // Loaded for its side effect: applies the saved theme and follows the system setting from first paint on.
 import "./theme";
@@ -31,6 +33,7 @@ import {
     PromptTerminalGlyph,
 } from "./agent-spawn-card";
 import { INITIAL_SGR_STATE, parseAnsi, stripLeadingSgrFragment } from "./ansi";
+import { BEFORE_UPDATE_RELOAD } from "./app-worker";
 import {
     agentChatAnswersScope,
     agentChatCardKey,
@@ -57,12 +60,16 @@ import {
     PREFERENCES_UNAVAILABLE_ERROR,
     type TwoFactorChallenge,
     workerKind,
+    observeSeenRows,
+    isAgentRoomTitle,
+    needsYouByConversation,
+    projectsNeedsYou,
+    effectiveUnread,
 } from "./client";
 import { copyText } from "./clipboard";
 import { type DraftStore, makeDraftStore } from "./composer-drafts";
-import { isImeComposing, isSendKey, useAutoGrow } from "./composer-input";
+import { isImeComposing, isSendKey, useAutoGrow, useComposerEnterKeyHint } from "./composer-input";
 import { SentMessageHistory } from "./sent-history";
-import { effectiveUnread } from "./conversation-flags";
 import { chipHeadline, chipLabel, isEarlierLink, linkLine, missionSections } from "./conversation-missions";
 import { type RowContextMenu, useRowContextMenu } from "./context-menu";
 import {
@@ -92,8 +99,12 @@ import {
     ForgotPasswordForm,
     ResetPasswordPage,
 } from "./deferred-ui";
+import { JumpToBottom } from "./jump-to-bottom";
+import { failedSends, newlyFailed, repliesSince, sentAnnouncement, type SendPoint } from "./stay-reading";
 import { FOCUS_HIGHLIGHT_MS, focusScrollTop, jumpToLastOwnShortcutLabel, landingSeq } from "./jump-to-message";
 import { FindInChatBar, useFindInChatShortcut } from "./find-in-chat";
+import { foldVoiceNotes, isVoiceNote, voiceNotePayloadTranscript, type VoiceNoteFold } from "./voice-note-fold";
+import type { VoiceNoteLookups } from "./voice-note-lookups";
 import { GoToNumberDialog, NumberSearchResult, useGoToNumberShortcut } from "./goto-number";
 import { renderSnippet } from "./snippet";
 
@@ -101,6 +112,7 @@ export { renderSnippet };
 import { PinDialog, type PinDialogTarget } from "./PinDialogs";
 import { CommandPalette } from "./CommandPalette";
 import { shortcutLabel, useAppShortcuts, useShortcutCommand } from "./shortcuts";
+import { usePinSuccessorHint } from "./pin-successor-hint";
 import { pinGlyph, successorHintText } from "./pins";
 import {
     AnthropicMark,
@@ -151,7 +163,6 @@ import {
     PromptGlyph,
 } from "./icons";
 import { NAV_RAIL_WIDTH, NavRail, type NavKey } from "./NavRail";
-import { isAgentRoomTitle, needsYouByConversation, projectsNeedsYou } from "./needs-you";
 import {
     formatFullTime,
     formatMessageTime,
@@ -162,11 +173,10 @@ import {
 } from "./room-sender";
 import { notificationsFor, unreadTotal as countUnread } from "./notifications";
 import { ConvoNotifyBell, OverflowRoomsAndNotify, RoomsControl } from "./ChatHeaderRooms";
-import { useDismissablePopover } from "./use-dismissable-popover";
+import { useDismissablePopover, useHeaderMenu } from "./use-dismissable-popover";
 import { useFocusTrap } from "./use-focus-trap";
 import { displayTitle, TaggedTitle } from "./SessionTag";
 import { groupByDay } from "./sidebar-groups";
-import { observeSeenRows } from "./seen-tracker";
 import { preloadDeferredUi } from "./lazy";
 import { createLongPressController, type LongPressController } from "./longPress";
 import { MarkdownBody, markdownToPlainText } from "./markdown";
@@ -199,12 +209,14 @@ import { SubtaskLine } from "./subtask-link";
 import { describeCommand, plainToolCards, subscribePlainToolCards } from "./step-phrases";
 import {
     buildMediaCorpus,
+    formatMediaSize,
     isRenderableInViewer,
     type MediaItem,
     mediaRenderKind,
     MediaViewer,
     MediaViewerContext,
     type MediaViewerContextValue,
+    type MediaUrlSource,
     useMediaViewer,
     useRenderableObjectUrl,
 } from "./media-viewer";
@@ -468,12 +480,7 @@ export function formatDayDivider(timestamp: number, now: number = Date.now()): s
     return word ? `${word} · ${dateStr}` : dateStr;
 }
 
-function formatBytes(value: unknown): string | undefined {
-    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-    if (value < 1024) return `${value} B`;
-    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
-    return `${(value / 1024 / 1024).toFixed(1)} MB`;
-}
+export const formatBytes = formatMediaSize;
 
 function LoginScreen({
     client,
@@ -1594,6 +1601,7 @@ function ConversationListView({
     state: ClientState;
     width: number;
 }): React.ReactElement {
+    const [offerPinSuccessor] = usePinSuccessorHint(state.session);
     const [query, setQuery] = useState("");
     const [tab, setTab] = useState<"active" | "favorites" | "archived">("active");
     const [accountOpen, setAccountOpen] = useState(false);
@@ -1729,7 +1737,7 @@ function ConversationListView({
         // leaked callback fires on a LATER tick (or in a later test), finds its opener
         // disconnected, and yanks focus to the search input — a real focus-steal, and the
         // source of the flaky keyboard-focus test.
-        if (restoreFocusFrameRef.current != null) cancelAnimationFrame(restoreFocusFrameRef.current);
+        cancelAnimationFrame(restoreFocusFrameRef.current as number);
         restoreFocusFrameRef.current = requestAnimationFrame(() => {
             restoreFocusFrameRef.current = undefined;
             if (opener && opener.isConnected) opener.focus();
@@ -1740,7 +1748,7 @@ function ConversationListView({
     // Cancel a pending focus-restore rAF on unmount so it can't fire against a torn-down tree.
     useEffect(
         () => () => {
-            if (restoreFocusFrameRef.current != null) cancelAnimationFrame(restoreFocusFrameRef.current);
+            cancelAnimationFrame(restoreFocusFrameRef.current as number);
         },
         [],
     );
@@ -2124,7 +2132,7 @@ function ConversationListView({
     );
     // "New session on <box> — move pin here?" under a pin the journal has a successor for.
     const renderSuccessorHint = (pin: ConvoPin): React.ReactElement | null =>
-        pin.successor ? (
+        offerPinSuccessor && pin.successor ? (
             <div className="mj_PinSuccessor" role="listitem" key={`${pin.convo_id}:successor`}>
                 <span className="mj_PinSuccessor_text">
                     {successorHintText(pin, state.conversations, state.agents)}
@@ -2756,6 +2764,7 @@ const CONVERSATION_LIST_IGNORED_STATE = new Set<keyof ClientState>([
     "loadingHistory",
     "hasOlderHistory",
     "sendTick",
+    "sendAfterSeq",
     "dragActive",
     "subChatPane",
     // The Routines sheet reads its own state from the client; the list never does.
@@ -2855,7 +2864,7 @@ export function useAdaptiveHeader(bodyEl: HTMLElement | null, meterCount = 0): H
 
         return () => {
             observer.disconnect();
-            if (frame != null) cancelAnimationFrame(frame);
+            cancelAnimationFrame(frame as number);
         };
     }, [bodyEl, usageCollapsePx, foldPx]);
 
@@ -3064,11 +3073,7 @@ function HeaderDisclosure({
         setHoverOpen(false);
         setPinned(false);
     }, []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    // Move focus into the panel ONLY for click/keyboard activation — never on hover.
-    useLayoutEffect(() => {
-        if (pinned) panelRef.current?.focus();
-    }, [pinned]);
+    const { openingProps, onBlur } = useDismissablePopover(open, close, { openerRef, panelRef }, setPinned, pinned);
     // If this disclosure unmounts (its band exited) while pinned — focus is inside
     // it — restore focus to the stable header before the browser drops it to <body>.
     const pinnedRef = useRef(pinned);
@@ -3084,20 +3089,16 @@ function HeaderDisclosure({
             className={className}
             onMouseEnter={() => setHoverOpen(true)}
             onMouseLeave={() => setHoverOpen(false)}
-            onBlur={(event) => {
-                // Focus left the whole disclosure (tabbed away) → unpin + close.
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
+            onBlur={onBlur}
         >
             {before}
             <button
-                ref={openerRef}
                 type="button"
                 className={triggerClassName}
                 aria-label={label}
                 aria-expanded={open}
                 aria-controls={popoverId}
-                onClick={() => setPinned((value) => !value)}
+                {...openingProps}
             >
                 {trigger}
             </button>
@@ -3292,9 +3293,6 @@ export function HeaderShell({
     );
 }
 
-// The items a header menu's arrow keys walk: actions, and the level choices' radio items.
-const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemradio"]';
-
 // Header "⋯" overflow: the selected conversation's actions (same set as the sidebar
 // row menu), opened by click only (never hover — these mutate state).
 function HeaderOverflowMenu({
@@ -3310,21 +3308,14 @@ function HeaderOverflowMenu({
      *  runs the choice and gives focus back to the ⋯ button. */
     extras?: (pick: (run: () => void) => void) => React.ReactNode;
 }): React.ReactElement {
-    const [open, setOpen] = useState(false);
-    const openerRef = useRef<HTMLButtonElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
+    const { open, close, openerRef, openingProps, panelProps, onBlur } = useHeaderMenu();
     // Pending rAF id for the post-action focus restore; cancelled before re-scheduling and on
     // unmount so a stale callback can never fire against a torn-down tree (mirrors the sidebar
     // menu's restoreFocusAfterMenuAction).
     const restoreFrameRef = useRef<number | undefined>(undefined);
-    const close = useCallback(() => setOpen(false), []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    useLayoutEffect(() => {
-        if (open) panelRef.current?.querySelector<HTMLElement>(MENU_ITEM_SELECTOR)?.focus();
-    }, [open]);
     useEffect(
         () => () => {
-            if (restoreFrameRef.current != null) cancelAnimationFrame(restoreFrameRef.current);
+            cancelAnimationFrame(restoreFrameRef.current as number);
         },
         [],
     );
@@ -3353,7 +3344,7 @@ function HeaderOverflowMenu({
         // opener mounted → restore focus to it; archiving the selected conversation clears
         // selection and unmounts this whole header, so skip rather than focus a dead node.
         // Cancel any still-pending restore first so a leaked callback can't fire on a later tick.
-        if (restoreFrameRef.current != null) cancelAnimationFrame(restoreFrameRef.current);
+        cancelAnimationFrame(restoreFrameRef.current as number);
         restoreFrameRef.current = requestAnimationFrame(() => {
             restoreFrameRef.current = undefined;
             if (opener?.isConnected) opener.focus();
@@ -3367,21 +3358,14 @@ function HeaderOverflowMenu({
     };
 
     return (
-        <div
-            className="mj_HeaderOverflow"
-            onBlur={(event) => {
-                // Tab / Shift+Tab out of the menu closes it (focus left the whole control).
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
-        >
+        <div className="mj_HeaderOverflow" onBlur={onBlur}>
             <button
-                ref={openerRef}
                 type="button"
                 className="mj_IconButton mj_HeaderOverflowTrigger"
                 aria-label="Conversation actions"
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 <KebabIcon aria-hidden />
             </button>
@@ -3389,27 +3373,7 @@ function HeaderOverflowMenu({
                 <div
                     className={`mj_HeaderMenu mj_ConversationMenu${extras ? " mj_ConversationMenu_withSections" : ""}`}
                     role="menu"
-                    ref={panelRef}
-                    onKeyDown={(event) => {
-                        const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
-                        const currentIndex = items.findIndex((item) => item === document.activeElement);
-                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                            event.preventDefault();
-                            const direction = event.key === "ArrowDown" ? 1 : -1;
-                            const nextIndex =
-                                currentIndex === -1
-                                    ? event.key === "ArrowDown"
-                                        ? 0
-                                        : items.length - 1
-                                    : (currentIndex + direction + items.length) % items.length;
-                            items[nextIndex]?.focus();
-                        } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            close();
-                            openerRef.current?.focus();
-                        }
-                    }}
+                    {...panelProps}
                 >
                     {extras?.(act)}
                     {showBrowserRow && (
@@ -3610,14 +3574,7 @@ export function MissionChip({
     conversation: Conversation;
     links: readonly ConversationMissionLink[];
 }): React.ReactElement | null {
-    const [open, setOpen] = useState(false);
-    const openerRef = useRef<HTMLButtonElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
-    const close = useCallback(() => setOpen(false), []);
-    useDismissablePopover(open, close, { openerRef, panelRef });
-    useLayoutEffect(() => {
-        if (open) panelRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    }, [open]);
+    const { open, close, openerRef, openingProps, panelProps, onBlur } = useHeaderMenu();
 
     const label = chipLabel(links, conversation.title);
     const fit = useChipFit(openerRef, label?.name ?? null);
@@ -3642,19 +3599,16 @@ export function MissionChip({
         <div
             className={`mj_MissionChip${fit.minWidth == null ? " mj_MissionChip_hidden" : ""}`}
             style={fit.minWidth != null ? { minWidth: fit.minWidth } : undefined}
-            onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-            }}
+            onBlur={onBlur}
         >
             <button
-                ref={openerRef}
                 type="button"
                 className={`mj_MissionChip_trigger${headline.current ? " mj_MissionChip_trigger_current" : ""}`}
                 aria-label={accessible}
                 title="Every mission this conversation worked on"
                 aria-haspopup="menu"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
+                {...openingProps}
             >
                 <ProjectsIcon className="mj_MissionChip_flag" aria-hidden="true" />
                 <span className="mj_MissionChip_num">{label.number}</span>
@@ -3666,34 +3620,7 @@ export function MissionChip({
                 <ChevronDownIcon className="mj_MissionChip_chevron" aria-hidden="true" />
             </button>
             {open && (
-                <div
-                    className="mj_HeaderMenu mj_MissionMenu"
-                    role="menu"
-                    aria-label="Missions"
-                    ref={panelRef}
-                    onKeyDown={(event) => {
-                        const items = Array.from(
-                            event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-                        );
-                        const index = items.findIndex((item) => item === document.activeElement);
-                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                            event.preventDefault();
-                            const step = event.key === "ArrowDown" ? 1 : -1;
-                            const next =
-                                index === -1
-                                    ? step === 1
-                                        ? 0
-                                        : items.length - 1
-                                    : (index + step + items.length) % items.length;
-                            items[next]?.focus();
-                        } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            close();
-                            openerRef.current?.focus();
-                        }
-                    }}
-                >
+                <div className="mj_HeaderMenu mj_MissionMenu" role="menu" aria-label="Missions" {...panelProps}>
                     {groups.map(([groupLabel, rows]) =>
                         rows.length === 0 ? null : (
                             <div key={groupLabel} className="mj_MissionMenu_group" role="group" aria-label={groupLabel}>
@@ -4835,12 +4762,15 @@ function InlineAudio({
     client,
     mediaId,
     filename,
+    title,
     contentType,
     size,
 }: {
     client: MatronJournalClient;
     mediaId: string;
     filename?: string;
+    /** What the chip and player say instead of the file name ("Voice note"). */
+    title?: string;
     contentType?: string;
     size?: number;
 }): React.ReactElement {
@@ -4866,7 +4796,7 @@ function InlineAudio({
         observer.observe(holder);
         return () => observer.disconnect();
     }, [autoload, inView]);
-    const name = filename || "audio";
+    const name = title || filename || "audio";
     const sizeLabel = formatBytes(size);
     if (!clicked && !(autoload && inView)) {
         return (
@@ -4882,6 +4812,7 @@ function InlineAudio({
             client={client}
             mediaId={mediaId}
             filename={filename}
+            title={title}
             contentType={contentType}
             sizeLabel={sizeLabel}
             autoPlay={clicked}
@@ -4893,6 +4824,7 @@ function InlineAudioPlayer({
     client,
     mediaId,
     filename,
+    title,
     contentType,
     sizeLabel,
     autoPlay,
@@ -4900,6 +4832,7 @@ function InlineAudioPlayer({
     client: MatronJournalClient;
     mediaId: string;
     filename?: string;
+    title?: string;
     contentType?: string;
     sizeLabel?: string;
     autoPlay: boolean;
@@ -4921,8 +4854,8 @@ function InlineAudioPlayer({
         const played = audioRef.current?.play();
         played?.catch(() => undefined);
     }, [autoPlay, url]);
-    if (expired) return <ExpiredFile filename={filename} contentType={contentType} />;
-    const name = filename || "audio";
+    if (expired) return <ExpiredFile filename={title || filename} contentType={contentType} />;
+    const name = title || filename || "audio";
     if (error) {
         // A transient failure (a 404 is `expired` above): keep the row and offer another try.
         return (
@@ -4978,10 +4911,13 @@ function AuthenticatedMedia({
     dims,
     contentType,
     size,
+    title,
 }: {
     client: MatronJournalClient;
     mediaId: string;
     image: boolean;
+    /** What an audio chip says instead of the file name. */
+    title?: string;
     filename?: string;
     caption?: string;
     dims?: MediaDims;
@@ -5017,7 +4953,7 @@ function AuthenticatedMedia({
         return image ? (
             <ExpiredImage caption={caption} />
         ) : (
-            <ExpiredFile filename={filename} contentType={contentType} />
+            <ExpiredFile filename={title || filename} contentType={contentType} />
         );
     }
     if (error) return <div className="mj_Error">{error}</div>;
@@ -5068,7 +5004,14 @@ function AuthenticatedMedia({
     }
     if (mediaRenderKind(false, contentType, filename) === "audio") {
         return (
-            <InlineAudio client={client} mediaId={mediaId} filename={filename} contentType={contentType} size={size} />
+            <InlineAudio
+                client={client}
+                mediaId={mediaId}
+                filename={filename}
+                title={title}
+                contentType={contentType}
+                size={size}
+            />
         );
     }
     const sizeLabel = formatBytes(size);
@@ -5428,10 +5371,13 @@ function isFoldedTranscriptEvent(
         legacyQueuePromptSeqs: ReadonlySet<number>;
         permissionRequestSeqs: ReadonlySet<number>;
         itemCards: { hidden: ReadonlySet<number> };
+        /** The bridge's copies of voice notes' words, shown in the notes' own bubbles. */
+        voiceNotes: VoiceNoteFold;
     },
 ): boolean {
     return (
         TRANSCRIPT_HIDDEN_TYPES.has(event.type) ||
+        folds.voiceNotes.hiddenCopies.has(event.seq) ||
         isUnrenderableNoticeEvent(event) ||
         isQueuedReleaseReply(event, folds.queuedReleasePromptSeqs, folds.legacyQueuePromptSeqs) ||
         isSuppressedTrackerEvent(event) ||
@@ -5446,6 +5392,60 @@ export function isPermissionDecisionReply(event: JournalEvent, permissionRequest
     return permissionRequestSeqs.has(targetSeq);
 }
 
+// How long after sending a note it reads "Transcribing…" while the app is still asking the journal
+// for its words. An older note waits for the answer silently: its words are almost always there.
+const FRESH_VOICE_NOTE_MS = 10 * 60 * 1000;
+
+/**
+ * A voice note's words, under its player: the bridge's copy when it is in the timeline, else the
+ * words the note carries (the journal keeps them once the audio is deleted), else what the journal
+ * says when asked. Marked off by a bar on its leading edge so it reads apart from a typed caption.
+ */
+function VoiceNoteWords({
+    client,
+    event,
+    copied,
+}: {
+    client: MatronJournalClient;
+    event: JournalEvent;
+    copied?: string;
+}): React.ReactElement | null {
+    const lookups = client.voiceNoteLookups;
+    const blobRef = asString(event.payload.blob_ref);
+    const known = copied ?? voiceNotePayloadTranscript(event);
+    const fresh = Date.now() - event.ts < FRESH_VOICE_NOTE_MS;
+    // A note with no words yet asks the journal. So does a fresh note already paired with a copy:
+    // the journal's words let the pairing match by text (foldVoiceNotes), which corrects a copy
+    // that order alone gave to the wrong note.
+    const ask = (!known || (fresh && copied !== undefined)) && blobRef !== "" && event.payload.expired !== true;
+    const lookup = useSyncExternalStore(lookups.subscribe, () => (ask ? lookups.get(blobRef) : undefined));
+    // Every render: a lookup that got no answer is forgotten after a while, and asked again then.
+    useEffect(() => {
+        if (ask) lookups.request(blobRef);
+    });
+    const words = known ?? (lookup?.state === "words" ? lookup.words : undefined);
+    if (words) {
+        return (
+            <div className="mj_VoiceNoteTranscript" data-testid="voice-note-transcript">
+                {words}
+            </div>
+        );
+    }
+    const transcribing = lookup?.state === "transcribing" || (lookup?.state === "asking" && fresh);
+    return transcribing ? <div className="mj_VoiceNoteTranscribing">Transcribing…</div> : null;
+}
+
+/** The journal's words for a voice note where the client knows them: the words an expired note
+ *  carries, else a finished transcript lookup. Feeds foldVoiceNotes' match by text. */
+function voiceNoteJournalWords(lookups: VoiceNoteLookups): (note: JournalEvent) => string | undefined {
+    return (note) => {
+        const kept = voiceNotePayloadTranscript(note);
+        if (kept) return kept;
+        const lookup = lookups.get(asString(note.payload.blob_ref));
+        return lookup?.state === "words" ? lookup.words : undefined;
+    };
+}
+
 export function EventContent({
     client,
     event,
@@ -5456,6 +5456,7 @@ export function EventContent({
     itemCards = EMPTY_ITEM_CARD_FOLD,
     isReadOnly = false,
     resolvedAction,
+    voiceNoteWords,
 }: {
     client: MatronJournalClient;
     event: JournalEvent;
@@ -5467,6 +5468,8 @@ export function EventContent({
     itemCards?: ItemCardFold;
     isReadOnly?: boolean;
     resolvedAction?: (itemId: string) => ReleasedAction | undefined;
+    /** A voice note's words from the bridge's copy of them (foldVoiceNotes). */
+    voiceNoteWords?: string;
 }): React.ReactElement | null {
     const answer = answeredPromptReplies.get(`${event.convo_id}:${event.seq}`);
     switch (event.type) {
@@ -5655,11 +5658,12 @@ export function EventContent({
         case "file": {
             const mediaId = asString(event.payload.blob_ref);
             const expired = event.payload.expired === true;
+            const voiceNote = isVoiceNote(event);
             return (
                 <div>
                     {expired ? (
                         <ExpiredFile
-                            filename={mediaFileName(event.payload) || undefined}
+                            filename={voiceNote ? "Voice note" : mediaFileName(event.payload) || undefined}
                             contentType={asString(event.payload.content_type) || undefined}
                         />
                     ) : mediaId ? (
@@ -5667,6 +5671,7 @@ export function EventContent({
                             client={client}
                             mediaId={mediaId}
                             image={false}
+                            title={voiceNote ? "Voice note" : undefined}
                             filename={mediaFileName(event.payload) || "attachment"}
                             contentType={asString(event.payload.content_type) || undefined}
                             size={
@@ -5683,6 +5688,8 @@ export function EventContent({
                             )}
                         </>
                     )}
+                    {/* A voice note's words sit under its player, above anything typed with it. */}
+                    {voiceNote && <VoiceNoteWords client={client} event={event} copied={voiceNoteWords} />}
                     {asString(event.payload.caption) && (
                         <div className="mj_FileCaption">{asString(event.payload.caption)}</div>
                     )}
@@ -5713,6 +5720,7 @@ function EventRow({
     lastInSection = true,
     inRoom = false,
     rowHandlers,
+    voiceNoteWords,
 }: {
     client: MatronJournalClient;
     event: JournalEvent;
@@ -5728,6 +5736,7 @@ function EventRow({
     /** The conversation has another person in it: headers say which side wrote each message. */
     inRoom?: boolean;
     rowHandlers: RowContextMenu<JournalEvent>["rowHandlers"];
+    voiceNoteWords?: string;
 }): React.ReactElement {
     // A bridge notice row is its own one-line row: no sender header, no grouping, never an own bubble.
     const noticeRow = isSystemNoticeEvent(event);
@@ -5791,6 +5800,7 @@ function EventRow({
                             itemCards={itemCards}
                             isReadOnly={isReadOnly}
                             resolvedAction={resolvedAction}
+                            voiceNoteWords={voiceNoteWords}
                         />
                     </div>
                 </div>
@@ -6232,6 +6242,14 @@ function Timeline({
     }, [state.events]);
     // One card per tracker item, at its latest card marker, in its latest state (foldItemCards).
     const itemCards = useMemo(() => foldItemCards(state.events), [state.events]);
+    // A voice note's words show in its own bubble; the bridge's copy of them is not drawn on its own.
+    // Refolded when a transcript lookup answers: the journal's words fix a pairing made by order.
+    const voiceLookups = client.voiceNoteLookups;
+    const voiceLookupsVersion = useSyncExternalStore(voiceLookups.subscribe, voiceLookups.version);
+    const voiceNotes = useMemo(
+        () => foldVoiceNotes(state.events, voiceNoteJournalWords(voiceLookups)),
+        [state.events, voiceLookups, voiceLookupsVersion],
+    );
     const visibleEvents = useMemo(
         () =>
             state.events.filter(
@@ -6241,9 +6259,10 @@ function Timeline({
                         legacyQueuePromptSeqs,
                         permissionRequestSeqs,
                         itemCards,
+                        voiceNotes,
                     }),
             ),
-        [state.events, queuedReleasePromptSeqs, legacyQueuePromptSeqs, permissionRequestSeqs, itemCards],
+        [state.events, queuedReleasePromptSeqs, legacyQueuePromptSeqs, permissionRequestSeqs, itemCards, voiceNotes],
     );
     // Side labels (ours / theirs) only make sense once another person has written into the room;
     // two of the user's own agents keep their box names. Computed once per event list, not per row.
@@ -6407,17 +6426,66 @@ function Timeline({
 
     // A send goes to the bottom. Only a new send: on mount the timeline opens at the bottom anyway,
     // or at the remembered place.
+    // A send from further up keeps the reader's place instead (see stay-reading.ts).
     const seenSendTick = useRef(state.sendTick);
+    const followingTail = useRef(isFollowingTail);
+    followingTail.current = isFollowingTail;
+    // Set by a send from a scrolled-up place; cleared on reaching the bottom, changing chat, or the
+    // send failing.
+    const [staySent, setStaySent] = useState<SendPoint | null>(null);
+    const latestState = useRef(state);
+    latestState.current = state;
+    useEffect(() => {
+        if (isFollowingTail) setStaySent(null);
+    }, [isFollowingTail]);
+    useEffect(() => setStaySent(null), [state.selectedConversationId]);
+    // A send that fails takes the pill away: a pending message, or a file of a tray send, newly failed.
+    const failed = useMemo(
+        () => failedSends(state.pendingMessages, state.composerAttachments[state.selectedConversationId ?? ""]),
+        [state.pendingMessages, state.composerAttachments, state.selectedConversationId],
+    );
+    const lastFailed = useRef(failed);
+    useEffect(() => {
+        if (newlyFailed(lastFailed.current, failed)) setStaySent(null);
+        lastFailed.current = failed;
+    }, [failed]);
+    // With nothing to scroll the reader is at the bottom, whatever the last scroll said: a window
+    // grown taller, or rows gone, leaves no scroll event behind. Not while a conversation is still
+    // opening: its rows not here yet, or its remembered place not yet put back.
+    const followIfNoOverflow = useCallback((): void => {
+        const node = scrollRef.current;
+        const { selectedConversationId: id, events } = latestState.current;
+        if (!node || node.scrollHeight > node.clientHeight || followingTail.current) return;
+        if (pendingPlace.current || restoringFor.current !== id || events[0]?.convo_id !== id) return;
+        setFollow(true);
+    }, []);
+    useLayoutEffect(() => {
+        followIfNoOverflow();
+    }, [visibleEvents, state.pendingMessages.length, isFollowingTail, followIfNoOverflow]);
+    useEffect(() => {
+        const node = scrollRef.current;
+        if (!node || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => followIfNoOverflow());
+        observer.observe(node);
+        if (listRef.current) observer.observe(listRef.current);
+        return () => observer.disconnect();
+    }, [followIfNoOverflow]);
     useEffect(() => {
         if (seenSendTick.current === state.sendTick) return;
         seenSendTick.current = state.sendTick;
+        // Read the place now: the scroll handler's follow state lags a frame behind the reader.
+        const node = scrollRef.current;
+        if (node && !isNearBottom(node.scrollTop, node.scrollHeight, node.clientHeight)) {
+            setStaySent({ afterSeq: state.sendAfterSeq, tick: state.sendTick });
+            return;
+        }
         cancelPendingScrollFrame();
         historyScrollAnchor.current = undefined;
         historyScrollRestored.current = false;
         pendingPlace.current = undefined;
         setFollow(true);
         scrollToBottom();
-    }, [state.sendTick, cancelPendingScrollFrame, scrollToBottom]);
+    }, [state.sendTick, state.sendAfterSeq, cancelPendingScrollFrame, scrollToBottom]);
 
     useLayoutEffect(() => {
         const node = scrollRef.current;
@@ -6548,9 +6616,10 @@ function Timeline({
         const node = scrollRef.current;
         if (!node || !focusTarget || focusTarget.conversationId !== state.selectedConversationId) return;
         client.clearFocusTarget(focusTarget.token);
+        // A hit on a bridge copy folded into a voice note lands on that note.
         const seq = landingSeq(
             visibleEvents.map((event) => event.seq),
-            focusTarget.seq,
+            voiceNotes.copyNote.get(focusTarget.seq) ?? focusTarget.seq,
         );
         const index = seq === undefined ? -1 : rowKeys.indexOf(`${state.selectedConversationId}:e-${seq}`);
         if (index < 0) return;
@@ -6610,7 +6679,16 @@ function Timeline({
             for (const type of userScroll) node.removeEventListener(type, stop);
         };
         place();
-    }, [client, focusTarget, state.selectedConversationId, visibleEvents, rowKeys, reveal, cancelPendingScrollFrame]);
+    }, [
+        client,
+        focusTarget,
+        state.selectedConversationId,
+        visibleEvents,
+        voiceNotes,
+        rowKeys,
+        reveal,
+        cancelPendingScrollFrame,
+    ]);
     useEffect(
         () => () => {
             focusRun.current += 1;
@@ -6682,6 +6760,7 @@ function Timeline({
                                     lastInSection={row.lastInSection}
                                     inRoom={roomWithPerson}
                                     rowHandlers={menu.rowHandlers}
+                                    voiceNoteWords={voiceNotes.words.get(row.event.seq)}
                                 />
                             );
                         }
@@ -6773,18 +6852,20 @@ function Timeline({
                     <ArrowUpToLineIcon aria-hidden />
                 </button>
             )}
+            {/* Said once, when a send from further up keeps the place; the timeline reads out the
+                replies itself. */}
+            <span className="mj_ScreenReaderOnly mj_JumpToBottom_sent" aria-live="polite">
+                {sentAnnouncement(staySent)}
+            </span>
             {!isFollowingTail && (
-                <button
-                    className="mj_JumpToBottom"
-                    aria-label="Jump to bottom"
+                <JumpToBottom
+                    sentReplies={staySent ? repliesSince(visibleEvents, staySent) : undefined}
                     onClick={() => {
                         pendingPlace.current = undefined;
                         setFollow(true);
                         scrollToBottom();
                     }}
-                >
-                    ↓
-                </button>
+                />
             )}
             {menu.state && (
                 <div
@@ -6825,6 +6906,28 @@ function Timeline({
                             </button>
                         </>
                     )}
+                    {(() => {
+                        // A voice note's words replace the bridge's copy of them (foldVoiceNotes),
+                        // so the note offers Copy for the words its bubble shows.
+                        const target = menu.state.target;
+                        if (!isVoiceNote(target)) return null;
+                        const words = voiceNotes.words.get(target.seq) ?? voiceNoteJournalWords(voiceLookups)(target);
+                        if (!words) return null;
+                        return (
+                            <button
+                                className="mj_ConversationMenu_item"
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                    void copyText(words);
+                                    menu.close();
+                                }}
+                            >
+                                <ClipboardIcon aria-hidden />
+                                <span>Copy</span>
+                            </button>
+                        );
+                    })()}
                     <button
                         className="mj_ConversationMenu_item"
                         type="button"
@@ -6964,6 +7067,7 @@ function Composer({
     client,
     state,
     drafts,
+    flushPendingDraftRef,
     draftReloadTick,
     reloadDraft,
     sendingConvos,
@@ -6973,6 +7077,7 @@ function Composer({
     client: MatronJournalClient;
     state: ClientState;
     drafts: DraftStore;
+    flushPendingDraftRef: React.RefObject<(() => void) | null>;
     draftReloadTick: number;
     reloadDraft: (conversationId: string) => void;
     sendingConvos: React.RefObject<Set<string>>;
@@ -7010,7 +7115,10 @@ function Composer({
     // it as its caption, so the agent gets both in one turn — unless a text send of it is already
     // in flight. Like the send button, the draft clears as the send starts (the promise below
     // settles only after the upload) and comes back if the voice note couldn't be saved.
-    const onVoiceRecorded = (blob: Blob, { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext): void => {
+    const onVoiceRecorded = async (
+        blob: Blob,
+        { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext,
+    ): Promise<null> => {
         const caption =
             convoIdRef.current === capturedConvo && !sendingConvos.current.has(capturedConvo)
                 ? bodyRef.current.trim()
@@ -7021,16 +7129,14 @@ function Composer({
             sentHistory.record(caption, capturedConvo);
             clearSentDraftRef.current(capturedConvo, draftRevisions.current.get(capturedConvo) ?? 0);
         }
-        const failed = (): void => {
+        const outcome = await client
+            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
+            .catch(() => "persist-failed");
+        if (outcome !== "sent" && outcome !== "persisted-terminal") {
             if (caption) restoreDraftRef.current(capturedConvo, caption);
             voice.reportSendFailure("Couldn't save the recording — try again.");
-        };
-        void client
-            .sendVoiceNote(blob, capturedConvo, sessionGen, caption || undefined)
-            .then((outcome) => {
-                if (outcome !== "sent" && outcome !== "persisted-terminal") failed();
-            })
-            .catch(failed);
+        }
+        return null;
     };
     const deliverVoiceNoteAway = (blob: Blob, context: VoiceRecordingContext): Promise<string | null> =>
         sendVoiceNoteAway(client, blob, context);
@@ -7079,8 +7185,8 @@ function Composer({
         [cancelDraftDebounce, drafts, syncDurability],
     );
     const flushDraft = useCallback(() => {
+        const cid = draftTimerConvoRef.current ?? prevConvoIdRef.current;
         cancelDraftDebounce();
-        const cid = prevConvoIdRef.current;
         if (cid) {
             drafts.persist(cid);
             syncDurability(cid);
@@ -7109,6 +7215,9 @@ function Composer({
     );
 
     useEffect(() => {
+        flushPendingDraftRef.current = () => {
+            if (draftTimerConvoRef.current) flushDraft();
+        };
         const onVis = (): void => {
             if (document.visibilityState === "hidden") flushDraft();
         };
@@ -7118,8 +7227,9 @@ function Composer({
             window.removeEventListener("pagehide", flushDraft);
             document.removeEventListener("visibilitychange", onVis);
             flushDraft();
+            flushPendingDraftRef.current = null;
         };
-    }, [flushDraft]);
+    }, [flushDraft, flushPendingDraftRef]);
 
     useLayoutEffect(() => {
         const prev = prevConvoIdRef.current;
@@ -7213,6 +7323,7 @@ function Composer({
     const resizeAfterRecall = useRef(false);
     // Size the box to its content for every body change: typing, a restored draft, a recalled line.
     const textareaRef = useAutoGrow(textarea, body);
+    const enterKeyHint = useComposerEnterKeyHint();
     useLayoutEffect(() => {
         if (!resizeAfterRecall.current || !textarea.current) return;
         resizeAfterRecall.current = false;
@@ -7347,7 +7458,7 @@ function Composer({
                                     className="mj_ComposerInput_input"
                                     ref={textareaRef}
                                     rows={1}
-                                    enterKeyHint="send"
+                                    enterKeyHint={enterKeyHint}
                                     value={body}
                                     onBlur={flushDraft}
                                     onChange={(event) => {
@@ -7365,20 +7476,23 @@ function Composer({
                                         // (in a draft it moves the caret).
                                         // Plain arrows only: with a modifier they keep their usual
                                         // caret and selection meaning (the desktop app's moveUp:/moveDown:).
-                                        const plainArrow =
-                                            (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                                        const arrowStep =
+                                            event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+                                        if (
+                                            convoId &&
+                                            arrowStep &&
                                             !event.shiftKey &&
                                             !event.altKey &&
                                             !event.metaKey &&
-                                            !event.ctrlKey;
-                                        if (convoId && plainArrow) {
+                                            !event.ctrlKey
+                                        ) {
                                             const walking = sentHistory.isNavigating;
-                                            if (event.key === "ArrowUp" && (walking || (!open && body === ""))) {
+                                            if (arrowStep < 0 && (walking || (!open && body === ""))) {
                                                 event.preventDefault();
                                                 showRecalled(sentHistory.recallOlder(convoId, body));
                                                 return;
                                             }
-                                            if (event.key === "ArrowDown" && walking) {
+                                            if (arrowStep > 0 && walking) {
                                                 event.preventDefault();
                                                 showRecalled(sentHistory.recallNewer(convoId));
                                                 return;
@@ -7386,17 +7500,14 @@ function Composer({
                                         }
                                         if (open) {
                                             const count = suggestions.length || commands.length;
-                                            if (event.key === "ArrowDown") {
+                                            if (arrowStep) {
                                                 event.preventDefault();
                                                 setHighlighted((current) =>
-                                                    current === null ? 0 : (current + 1) % count,
-                                                );
-                                                return;
-                                            }
-                                            if (event.key === "ArrowUp") {
-                                                event.preventDefault();
-                                                setHighlighted((current) =>
-                                                    current === null ? count - 1 : (current - 1 + count) % count,
+                                                    current === null
+                                                        ? arrowStep > 0
+                                                            ? 0
+                                                            : count - 1
+                                                        : (current + arrowStep + count) % count,
                                                 );
                                                 return;
                                             }
@@ -7411,19 +7522,12 @@ function Composer({
                                                 setHighlighted(null);
                                                 return;
                                             }
-                                            if (
-                                                event.key === "Enter" &&
-                                                !event.shiftKey &&
-                                                highlighted !== null &&
-                                                pickRow(highlighted)
-                                            ) {
-                                                event.preventDefault();
-                                                return;
-                                            }
                                         }
-                                        if (isSendKey(event)) {
-                                            event.preventDefault();
-                                            void send();
+                                        if (event.key === "Enter" && !event.shiftKey) {
+                                            const picked = open && highlighted !== null && pickRow(highlighted);
+                                            const shouldSend = !picked && isSendKey(event);
+                                            if (open || shouldSend) event.preventDefault();
+                                            if (shouldSend) void send();
                                         }
                                     }}
                                     onPaste={(event) => {
@@ -7462,7 +7566,9 @@ function Composer({
                 )}
                 {/* The old hint row's instructions, kept for assistive tech only (the Mac shows none). */}
                 <span id="mj-composer-hint" className="mj_ScreenReaderOnly">
-                    / commands · shift+enter for newline
+                    {enterKeyHint === "enter"
+                        ? "/ commands · on-screen return for newline · Ctrl/Cmd+Enter to send"
+                        : "/ commands · shift+enter for newline"}
                 </span>
             </div>
         </div>
@@ -7485,33 +7591,166 @@ function AttachmentTray({
 }): React.ReactElement {
     // A failed send says so out loud too: the chip's label changes, but a label change isn't announced.
     const failure = attachments.find((item) => item.state === "failed" && !item.unsendable);
+    const preview = useStagedPreview(attachments);
+    // The picture on screen in the viewer, which may not be the one it was opened on.
+    const shown = preview.items.find((item) => item.mediaId === preview.shownId);
+    const shownAttachment = attachments.find((item) => item.id === preview.shownId);
+    // Focus goes back to the thumbnail of the picture on screen when the viewer closes, which is
+    // the one that opened it unless the user has stepped to another.
+    const trayRef = useRef<HTMLDivElement>(null);
+    const shownThumb =
+        [...(trayRef.current?.querySelectorAll<HTMLElement>("[data-staged-id]") ?? [])].find(
+            (thumb) => thumb.dataset.stagedId === preview.shownId,
+        ) ?? preview.opener;
     return (
         <>
-            <div className="mj_AttachmentTray" role="list" aria-label="Attachments">
+            <div ref={trayRef} className="mj_AttachmentTray" role="list" aria-label="Attachments">
                 {attachments.map((attachment) => (
                     <StagedAttachmentChip
                         key={attachment.id}
                         attachment={attachment}
                         onRemove={() => onRemove(attachment.id)}
                         onRetry={onRetry}
+                        onPreview={
+                            isStagedPicture(attachment) ? (opener) => preview.open(attachment.id, opener) : undefined
+                        }
                     />
                 ))}
             </div>
             <span className="mj_AttachmentTray_status" role="status">
                 {failure ? `${failure.file.name} was not sent: ${failure.error ?? "upload failed"}` : ""}
             </span>
+            {shown && (
+                <MediaViewer
+                    client={preview.source}
+                    items={preview.items}
+                    initialMediaId={shown.mediaId}
+                    opener={shownThumb}
+                    onClose={preview.close}
+                    onShow={preview.show}
+                    canDownload={false}
+                    stripLabel="Pictures attached to this message"
+                    // A file that is on its way out can no longer be taken back.
+                    onRemove={
+                        shownAttachment && !isStagedBusy(shownAttachment)
+                            ? (item) => {
+                                  preview.close();
+                                  onRemove(item.mediaId);
+                              }
+                            : undefined
+                    }
+                />
+            )}
         </>
     );
+}
+
+const isStagedBusy = (attachment: ComposerAttachment): boolean =>
+    attachment.state === "queued" || attachment.state === "uploading";
+
+/** The tray shows it as a thumbnail, so it can be opened full size. A failed one shows as a named chip. */
+const isStagedPicture = (attachment: ComposerAttachment): boolean =>
+    attachment.file.type.startsWith("image/") && !attachment.unsendable && attachment.state !== "failed";
+
+/** The staged pictures as the media viewer's items, in tray order. The attachment id stands in for a media id. */
+export function stagedPreviewItems(attachments: readonly ComposerAttachment[]): MediaItem[] {
+    return attachments.filter(isStagedPicture).map(({ id, file }) => ({
+        mediaId: id,
+        // Classified like a file event, never as a bridge image event: a staged SVG then takes
+        // the viewer's inert data: URL path instead of being trusted as a raster image.
+        kind: mediaRenderKind(false, file.type, file.name),
+        fileKind: fileKindFromMime(file.type),
+        isImageEvent: false,
+        contentType: file.type,
+        filename: file.name,
+        size: file.size,
+    }));
+}
+
+/**
+ * Full-size preview of the pictures waiting in the tray, in the viewer the timeline uses. The
+ * files are still on this device, so the viewer reads them from object URLs made here on first
+ * use, and released when the picture leaves the tray or the tray goes away.
+ */
+function useStagedPreview(attachments: readonly ComposerAttachment[]): {
+    items: MediaItem[];
+    source: MediaUrlSource;
+    /** The picture on screen, while the viewer is open. */
+    shownId: string | undefined;
+    opener: HTMLElement | null;
+    open: (id: string, opener: HTMLElement | null) => void;
+    show: (item: MediaItem) => void;
+    close: () => void;
+} {
+    const [open, setOpen] = useState<{ id: string; opener: HTMLElement | null }>();
+    const items = useMemo(() => stagedPreviewItems(attachments), [attachments]);
+    const files = useRef(new Map<string, File>());
+    files.current = new Map(attachments.map((attachment) => [attachment.id, attachment.file]));
+    const urls = useRef(new Map<string, string>());
+    const source = useMemo<MediaUrlSource>(
+        () => ({
+            mediaUrl: (id) => {
+                const file = files.current.get(id);
+                if (!file || typeof URL.createObjectURL !== "function") {
+                    return Promise.reject(new Error("This attachment is no longer in the message."));
+                }
+                let url = urls.current.get(id);
+                if (!url) {
+                    url = URL.createObjectURL(file);
+                    urls.current.set(id, url);
+                }
+                return Promise.resolve(url);
+            },
+        }),
+        [],
+    );
+    useEffect(() => {
+        for (const [id, url] of urls.current) {
+            if (files.current.has(id)) continue;
+            URL.revokeObjectURL(url);
+            urls.current.delete(id);
+        }
+    }, [attachments]);
+    useEffect(() => {
+        const made = urls.current;
+        return () => {
+            for (const url of made.values()) URL.revokeObjectURL(url);
+            made.clear();
+        };
+    }, []);
+    const close = useCallback(() => setOpen(undefined), []);
+    // The viewer closes when the picture on screen leaves the tray (sent, failed, or another
+    // conversation's tray). Forget it then, so it can't open by itself if that picture comes back.
+    const shownId = open?.id;
+    const gone = shownId !== undefined && !items.some((item) => item.mediaId === shownId);
+    useEffect(() => {
+        if (gone) setOpen(undefined);
+    }, [gone]);
+    return {
+        items,
+        source,
+        shownId: gone ? undefined : shownId,
+        opener: open?.opener ?? null,
+        open: useCallback((id, opener) => setOpen({ id, opener }), []),
+        show: useCallback(
+            (item) => setOpen((was) => (was && was.id !== item.mediaId ? { ...was, id: item.mediaId } : was)),
+            [],
+        ),
+        close,
+    };
 }
 
 function StagedAttachmentChip({
     attachment,
     onRemove,
     onRetry,
+    onPreview,
 }: {
     attachment: ComposerAttachment;
     onRemove: () => void;
     onRetry: () => void;
+    /** Open the picture full size; unset for a chip that is not a picture. */
+    onPreview?: (opener: HTMLElement) => void;
 }): React.ReactElement {
     const { file, state } = attachment;
     const isImage = file.type.startsWith("image/") && !attachment.unsendable;
@@ -7522,7 +7761,7 @@ function StagedAttachmentChip({
         setPreviewUrl(url);
         return () => URL.revokeObjectURL(url);
     }, [file, isImage]);
-    const busy = state === "queued" || state === "uploading";
+    const busy = isStagedBusy(attachment);
     // A failed image shows as a named chip, so the reason it failed is on screen, not only in a tooltip.
     const thumbnail = isImage && state !== "failed" ? previewUrl : undefined;
     const percent = Math.round(Math.min(Math.max(attachment.progress ?? 0, 0), 1) * 100);
@@ -7549,7 +7788,20 @@ function StagedAttachmentChip({
                 .join(", ")}
             title={attachment.error ? `${file.name}: ${attachment.error}` : file.name}
         >
-            {thumbnail ? (
+            {thumbnail && onPreview ? (
+                // The thumbnail is too small to tell one screenshot from another: it opens the
+                // picture full size.
+                <button
+                    type="button"
+                    className="mj_StagedAttachment_preview"
+                    data-staged-id={attachment.id}
+                    aria-label={`Preview ${file.name}`}
+                    title={`Preview ${file.name}`}
+                    onClick={(event) => onPreview(event.currentTarget)}
+                >
+                    <img className="mj_StagedAttachment_thumb" src={thumbnail} alt="" />
+                </button>
+            ) : thumbnail ? (
                 <img className="mj_StagedAttachment_thumb" src={thumbnail} alt="" />
             ) : (
                 <>
@@ -7621,20 +7873,13 @@ function EventSourceSheet({
             if (event.key !== "Tab") return;
             const focusable = [...(sheetRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [])];
             if (focusable.length === 0) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (
-                event.shiftKey &&
-                (document.activeElement === first || !sheetRef.current?.contains(document.activeElement))
-            ) {
+            // The control Tab would leave from, and the one it wraps to (reversed for Shift+Tab).
+            const [from, to] = event.shiftKey
+                ? [focusable[0], focusable[focusable.length - 1]]
+                : [focusable[focusable.length - 1], focusable[0]];
+            if (document.activeElement === from || !sheetRef.current?.contains(document.activeElement)) {
                 event.preventDefault();
-                last.focus();
-            } else if (
-                !event.shiftKey &&
-                (document.activeElement === last || !sheetRef.current?.contains(document.activeElement))
-            ) {
-                event.preventDefault();
-                first.focus();
+                to.focus();
             }
         };
         document.addEventListener("keydown", onKey);
@@ -7843,6 +8088,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
         }
     }
     const itemCards = foldItemCards(events);
+    const voiceNotes = foldVoiceNotes(events, voiceNoteJournalWords(client.voiceNoteLookups));
     const agentChatResolutions = readAgentChatResolutions(events);
     const coordinatorDecisions = readCoordinatorDecisions(events);
     const resolvedAction = (itemId: string): ReleasedAction | undefined => releasedActions.get(itemId);
@@ -7854,6 +8100,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
                     legacyQueuePromptSeqs,
                     permissionRequestSeqs,
                     itemCards,
+                    voiceNotes,
                 }),
         )
         .map((event) => ({
@@ -7869,6 +8116,7 @@ function subChatTranscript(events: JournalEvent[], client: MatronJournalClient):
                     itemCards={itemCards}
                     isReadOnly
                     resolvedAction={resolvedAction}
+                    voiceNoteWords={voiceNotes.words.get(event.seq)}
                 />
             ),
         }));
@@ -7890,6 +8138,22 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     const appContent = useRef<HTMLDivElement>(null);
     // Desktop notifications and the unread count in the title / app badge, while signed in.
     useEffect(() => notificationsFor(client).start(), [client]);
+    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
+    const flushPendingDraftRef = useRef<(() => void) | null>(null);
+    // Staged files, unsaved drafts and attachments the outbox couldn't save outlive the open conversation.
+    useEffect(() => {
+        const guard = (event: Event): void => {
+            flushPendingDraftRef.current?.();
+            if (
+                drafts.hasMemoryOnlyDrafts() ||
+                client.hasUnsavedAttachments() ||
+                Object.keys(client.getSnapshot().composerAttachments).length
+            )
+                event.preventDefault();
+        };
+        window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
+        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+    }, [client, drafts]);
     // A voice note outlives every page but not the signed-in app: leaving it releases the microphone.
     useEffect(() => () => voiceNoteSessionFor(client).reset(), [client]);
     const voiceNoteBarVisible = useVoiceNoteBarVisible(client);
@@ -7903,7 +8167,6 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
     // Settings, the tracker and the other sheets load in their own chunks: fetch them once the
     // first screen is up, so they open instantly later.
     useEffect(() => preloadDeferredUi(), []);
-    const drafts = useMemo(() => makeDraftStore(state.session), [state.session]);
     const sendingConvos = useRef<Set<string>>(new Set());
     const draftRevisions = useRef<Map<string, number>>(new Map());
     // Sent-message recall is per account, like the drafts; it lives for the page session only.
@@ -8004,6 +8267,8 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
         <MarkdownPreviewContext.Provider value={markdownPreview.context}>
             <TrackerLinkInfoContext.Provider value={trackerLinkInfo}>
                 <div className="mj_App_wrapper">
+                    <UpdatePrompt />
+                    <PasskeyPrompt client={client} />
                     <div ref={appContent} className="mj_App">
                         <ConversationList client={client} state={state} width={leftPanel.width} />
                         <div
@@ -8081,6 +8346,7 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
                                                 client={client}
                                                 state={state}
                                                 drafts={drafts}
+                                                flushPendingDraftRef={flushPendingDraftRef}
                                                 draftReloadTick={draftReloadTicks[state.selectedConversationId] ?? 0}
                                                 reloadDraft={reloadDraft}
                                                 sendingConvos={sendingConvos}

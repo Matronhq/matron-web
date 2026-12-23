@@ -6,5 +6,18 @@ Please see LICENSE files in the repository root for full details.
 */
 
 import { installPushHandlers, type ServiceWorkerScopeLike } from "./push-sw";
+import {
+    entryVersion,
+    installShellHandlers,
+    installShellOffHandlers,
+    type ShellOffWorkerScope,
+    type ShellWorkerScope,
+} from "./shell-sw";
 
-installPushHandlers(self as unknown as ServiceWorkerScopeLike);
+declare const self: { __MATRON_SHELL__?: { files: string[]; build: string } };
+
+// The build writes the shell list into the worker (ShellListPlugin in webpack.config.mjs).
+const shell = self.__MATRON_SHELL__;
+installPushHandlers(self as unknown as ServiceWorkerScopeLike, shell && entryVersion(shell.files.join("\n")));
+if (process.env.OFFLINE_SHELL_OFF === "1") installShellOffHandlers(self as unknown as ShellOffWorkerScope);
+else if (shell) installShellHandlers(self as unknown as ShellWorkerScope, shell.files, shell.build);

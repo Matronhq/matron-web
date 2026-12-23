@@ -542,6 +542,131 @@ describe("MatronJournalClient state handling", () => {
         });
     });
 
+    it("does not hold the reconnect gate while the post-snapshot history load is stalled", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const database = fakeDatabase();
+        state.state = signedInState(client);
+        state.database = database;
+        state.api = {
+            messages: jest.fn(() => new Promise(() => undefined)),
+            snapshot: jest.fn().mockResolvedValue({ seq: 30, conversations: CONVERSATIONS }),
+        };
+
+        let settled = false;
+        void state.replaceSnapshot().then(() => {
+            settled = true;
+        });
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+
+        expect(state.api.messages).toHaveBeenCalled();
+        expect(settled).toBe(true);
+    });
+
+    it("lets only the newest overlapping history load touch loading and pagination state", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+        } as never;
+
+        const first = client.loadOlderHistory();
+        // A resync resets the loading flag while the first load is still pending, then starts another.
+        (client as unknown as { patch(u: object): void }).patch({ loadingHistory: false });
+        const second = client.loadOlderHistory();
+        expect(pages).toHaveLength(2);
+
+        // The second load lands first and finds no more history.
+        pages[1]({ events: [] });
+        await second;
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+        const afterSecond = { ...state.history.get(state.state.selectedConversationId!) };
+
+        // The first load settles last with a full page: it must not rewrite pagination.
+        pages[0]({ events: Array.from({ length: 80 }, (_, i) => ({ seq: i + 1 })) });
+        await first;
+        expect(state.history.get(state.state.selectedConversationId!)).toEqual(afterSecond);
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+    });
+
+    it("does not let an older history load clear the loading flag of a newer one", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+        } as never;
+
+        const first = client.loadOlderHistory();
+        (client as unknown as { patch(u: object): void }).patch({ loadingHistory: false });
+        const second = client.loadOlderHistory();
+        expect(client.getSnapshot().loadingHistory).toBe(true);
+
+        pages[0]({ events: [] });
+        await first;
+        expect(client.getSnapshot().loadingHistory).toBe(true);
+
+        pages[1]({ events: [] });
+        await second;
+        expect(client.getSnapshot().loadingHistory).toBe(false);
+    });
+
+    it("forgets history a load recorded while a resync snapshot was in flight", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const pages: Array<(value: { events: unknown[] }) => void> = [];
+        let finishSnapshot: (value: unknown) => void = () => undefined;
+        state.state = signedInState(client);
+        state.database = fakeDatabase();
+        state.api = {
+            messages: jest.fn(() => new Promise((resolve) => pages.push(resolve as never))),
+            snapshot: jest.fn(() => new Promise((resolve) => (finishSnapshot = resolve))),
+        } as never;
+
+        const load = client.loadOlderHistory();
+        const resync = state.replaceSnapshot();
+        // The page lands while the snapshot is still being fetched, then the replace wipes the stored events.
+        pages[0]({ events: [] });
+        await load;
+        finishSnapshot({ seq: 1, conversations: [] });
+        await resync;
+
+        expect(state.history.get(state.state.selectedConversationId!)).toBeUndefined();
+    });
+
+    it("rejects a resync snapshot request that never settles, so the retry ladder takes over", async () => {
+        jest.useFakeTimers();
+        try {
+            const client = new MatronJournalClient();
+            const state = internals(client);
+            const database = fakeDatabase();
+            let signal: AbortSignal | undefined;
+            state.state = signedInState(client);
+            state.database = database;
+            state.api = {
+                snapshot: jest.fn((s?: AbortSignal) => {
+                    signal = s;
+                    return new Promise(() => undefined);
+                }),
+            };
+
+            const done = state.replaceSnapshot();
+            const outcome = expect(done).rejects.toThrow("snapshot timeout");
+            await jest.advanceTimersByTimeAsync(30_000);
+            await outcome;
+
+            expect(signal?.aborted).toBe(true);
+            expect(database.replaceWithSnapshot).not.toHaveBeenCalled();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it("aborts an in-flight upload when a required snapshot first reveals its convo is a child", async () => {
         const client = new MatronJournalClient();
         const state = internals(client);
@@ -1235,6 +1360,63 @@ describe("MatronJournalClient attachment send state machine", () => {
         );
         const bare = send.mock.calls.find(([frame]) => frame.payload?.filename === "plain.png");
         expect(bare?.[0].payload).not.toHaveProperty("caption");
+        expect(bare?.[0].payload).not.toHaveProperty("as_file");
+    });
+
+    it("marks a directly attached audio file as a file even if named like a voice note", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const send = jest.fn().mockReturnValue(true);
+        state.state = signedInState(client);
+        state.database = fakeDatabase({});
+        state.api = {
+            messages: jest.fn().mockResolvedValue({ events: [] }),
+            uploadMedia: jest.fn().mockResolvedValue({ media_id: "media-1" }),
+        };
+        state.connection = { send };
+
+        await client.sendAttachment(fileFixture("voice-note.webm", "audio/webm", [1]), "c1");
+
+        expect(send.mock.calls[0][0].payload).toMatchObject({ filename: "voice-note.webm", as_file: true });
+    });
+
+    it("replays legacy audio outbox rows without adding as_file", async () => {
+        const client = new MatronJournalClient();
+        const state = internals(client);
+        const send = jest.fn().mockReturnValue(true);
+        const row: PendingMessage = {
+            localId: "L1",
+            convoId: "c1",
+            body: "",
+            createdAt: 1,
+            kind: "file",
+            filename: "voice-note.webm",
+            size: 2,
+            contentType: "audio/webm",
+            blobRef: "media-1",
+            attachState: "sending",
+        };
+        state.state = signedInState(client);
+        state.database = fakeDatabase({ outbox: jest.fn().mockResolvedValue([row]) });
+        state.connection = { send };
+
+        await state.handleReady();
+
+        expect(send).toHaveBeenCalledWith({
+            op: "send",
+            convo_id: "c1",
+            type: "file",
+            blob_ref: "media-1",
+            local_id: "L1",
+            payload: {
+                blob_ref: "media-1",
+                name: "voice-note.webm",
+                filename: "voice-note.webm",
+                content_type: "audio/webm",
+                size: 2,
+                local_id: "L1",
+            },
+        });
     });
 
     it("re-sends the caption on reconnect replay (sendPendingMessage path)", async () => {
@@ -2435,6 +2617,37 @@ describe("MatronJournalClient attachment tray", () => {
         expect(client.getSnapshot().composerAttachments).toEqual({});
     });
 
+    it("sends picked audio as a file, including on retry and reconnect replay", async () => {
+        const { client, state, send } = trayClient();
+        const { database, rows } = attachmentDatabase();
+        state.database = database;
+        send.mockReturnValueOnce(false);
+
+        client.stageFiles([fileFixture("music.mp3", "audio/mpeg", [1])]);
+        await client.sendStagedFiles("c1", "listen to this");
+
+        expect(frames(send)[0].payload).toMatchObject({
+            filename: "music.mp3",
+            content_type: "audio/mpeg",
+            caption: "listen to this",
+            as_file: true,
+        });
+        const [row] = rows.values();
+        expect(row).toMatchObject({ attachState: "error", errorKind: "send_failed", asFile: true });
+
+        await client.retryAttachment(row.localId);
+        expect(frames(send)[1]).toEqual(frames(send)[0]);
+
+        send.mockClear();
+        await state.handleReady();
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                op: "send",
+                payload: expect.objectContaining({ local_id: row.localId, as_file: true }),
+            }),
+        );
+    });
+
     it("uploads several files in order under one batch, with the caption on the first only", async () => {
         const order: number[] = [];
         const uploadMedia = jest.fn().mockImplementation(async (bytes: ArrayBuffer) => {
@@ -2444,7 +2657,7 @@ describe("MatronJournalClient attachment tray", () => {
         });
         const { client, send } = trayClient(uploadMedia);
 
-        client.stageFiles([png("a.png", 1), fileFixture("b.txt", "text/plain", [2]), png("c.png", 3)]);
+        client.stageFiles([png("a.png", 1), fileFixture("b.mp3", "audio/mpeg", [2]), png("c.png", 3)]);
         await client.sendStagedFiles("c1", "three things");
 
         expect(order).toEqual([1, 2, 3]);
@@ -2460,6 +2673,9 @@ describe("MatronJournalClient attachment tray", () => {
             [batchId, 3, 3],
         ]);
         expect(sent.map((frame) => frame.payload.caption)).toEqual(["three things", undefined, undefined]);
+        expect(sent[0].payload).not.toHaveProperty("as_file");
+        expect(sent[1].payload).toMatchObject({ filename: "b.mp3", as_file: true });
+        expect(sent[2].payload).not.toHaveProperty("as_file");
     });
 
     it("reports upload progress on the uploading file", async () => {
@@ -2672,10 +2888,12 @@ describe("MatronJournalClient voice notes", () => {
         );
     });
 
-    it("returns sent after persistence when upload fails and exposes a retryable outbox error", async () => {
+    it("keeps a failed voice note retryable and omits as_file on retry and replay", async () => {
         const client = new MatronJournalClient();
         const state = internals(client);
-        const { database } = attachmentDatabase();
+        const { database, rows } = attachmentDatabase();
+        const send = jest.fn().mockReturnValue(true);
+        const uploadMedia = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ media_id: "m" });
         const arrayBufferDescriptor = Object.getOwnPropertyDescriptor(File.prototype, "arrayBuffer");
         Object.defineProperty(File.prototype, "arrayBuffer", {
             configurable: true,
@@ -2685,26 +2903,38 @@ describe("MatronJournalClient voice notes", () => {
         state.database = database;
         state.api = {
             messages: jest.fn().mockResolvedValue({ events: [] }),
-            uploadMedia: jest.fn().mockRejectedValue(new Error("offline")),
+            uploadMedia,
         };
-        state.connection = { send: jest.fn().mockReturnValue(true) };
+        state.connection = { send };
 
         try {
             await expect(client.sendVoiceNote(new Blob(["voice"], { type: "audio/webm" }), "c1")).resolves.toBe("sent");
+
+            expect(client.getSnapshot().pendingMessages).toEqual([
+                expect.objectContaining({
+                    filename: "voice-note.webm",
+                    contentType: "audio/webm",
+                    attachState: "error",
+                    errorKind: "upload_failed",
+                    canRetry: true,
+                }),
+            ]);
+
+            const [row] = rows.values();
+            expect(row).not.toHaveProperty("asFile");
+            await client.retryAttachment(row.localId);
+            expect(send).toHaveBeenCalledTimes(1);
+            const payload = send.mock.calls[0][0].payload;
+            expect(payload).toMatchObject({ filename: "voice-note.webm", content_type: "audio/webm" });
+            expect(payload).not.toHaveProperty("as_file");
+
+            send.mockClear();
+            await state.handleReady();
+            expect(send).toHaveBeenCalledWith(expect.objectContaining({ op: "send", payload }));
         } finally {
             if (arrayBufferDescriptor) Object.defineProperty(File.prototype, "arrayBuffer", arrayBufferDescriptor);
             else delete (File.prototype as Partial<File>).arrayBuffer;
         }
-
-        expect(client.getSnapshot().pendingMessages).toEqual([
-            expect.objectContaining({
-                filename: "voice-note.webm",
-                contentType: "audio/webm",
-                attachState: "error",
-                errorKind: "upload_failed",
-                canRetry: true,
-            }),
-        ]);
     });
 });
 

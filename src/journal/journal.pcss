@@ -101,9 +101,6 @@ textarea {
 .mj_ConversationListPanel {
     width: 100%;
     min-height: 0;
-}
-
-.mj_ConversationListPanel {
     position: relative;
     display: flex;
     flex-direction: column;
@@ -119,11 +116,6 @@ textarea {
     overscroll-behavior: contain;
 }
 
-.mj_ChatHeader {
-    position: relative;
-    flex: 0 0 auto;
-}
-
 .mj_ChatView_body {
     container: mj-chat / inline-size;
 }
@@ -133,6 +125,8 @@ textarea {
 }
 
 .mj_ChatHeader {
+    position: relative;
+    flex: 0 0 auto;
     /* v3 mock: two zones — title flush-LEFT (over a muted model·context subtitle)
        and a right controls cluster (usage bars + Compact pill). Replaces the old
        3-column grid (model/context LEFT · title CENTER · usage RIGHT) the operator
@@ -789,7 +783,7 @@ textarea {
 /* Reset time trailing a limit's bar ("3h20", "Thu 9am"), quieter than the percent. Rows
    without a reset (ctx, host vitals) simply end at the percent. */
 .mj_UsageReset {
-    color: var(--mj-color-text-tertiary);
+    color: var(--mj-color-text-secondary);
     white-space: nowrap;
 }
 
@@ -1011,16 +1005,6 @@ textarea {
     animation: mj-pulse 1.6s ease-in-out infinite;
 }
 
-@keyframes mj-pulse {
-    0%,
-    100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.35;
-    }
-}
-
 /*
  * The resizable sidebar can make the room much narrower than the viewport.
  * Below 720px the right controls have collapsed usage (usageCollapsed at 700px),
@@ -1232,7 +1216,7 @@ textarea {
 /* v4 label.caps: 10px / 500 / 14px, uppercase, +0.06em, tertiary ink. */
 .mj_SubagentStripLabel {
     flex: none;
-    color: var(--mj-color-text-tertiary);
+    color: var(--mj-color-text-secondary);
     font-size: 10px;
     font-weight: 500;
     line-height: 14px;
@@ -1642,6 +1626,24 @@ textarea {
     background: var(--mj-color-bg-subtle-primary);
 }
 
+/* After a send from a scrolled-up place the button becomes a pill, centred over the composer. */
+.mj_JumpToBottom_pill {
+    right: auto;
+    left: 50%;
+    width: auto;
+    max-width: calc(100% - 2 * var(--mj-space-4x));
+    height: auto;
+    padding: var(--mj-space-2x) var(--mj-space-4x);
+    overflow: hidden;
+    border-radius: var(--mj-radius-pill);
+    transform: translateX(-50%);
+    font-size: var(--mj-font-size-xs);
+    font-weight: 500;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .mj_JumpToBottom:focus-visible {
     outline: 2px solid var(--mj-color-icon-accent-primary);
     outline-offset: 2px;
@@ -1722,42 +1724,10 @@ textarea {
 }
 
 /* Floating Stop control: the Jump-to-bottom pill's shape and tint, on the opposite
-   end of the same trailing edge. */
-.mj_StopTurn {
-    position: absolute;
-    z-index: 2;
-    top: var(--mj-space-2x);
-    right: var(--mj-space-4x);
-    display: inline-flex;
-    width: 36px;
-    height: 36px;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: var(--mj-color-bg-canvas-default);
-    box-shadow: var(--mj-shadow-float);
-    color: var(--mj-color-text-primary);
-    cursor: pointer;
-}
-
-.mj_StopTurn svg {
-    width: 18px;
-    height: 18px;
-}
-
-.mj_StopTurn:hover {
-    background: var(--mj-color-bg-subtle-primary);
-}
-
-.mj_StopTurn:focus-visible {
-    outline: 2px solid var(--mj-color-icon-accent-primary);
-    outline-offset: 2px;
-}
-
-/* "Jump to my last message": once the reader has scrolled away from the tail. It takes the Stop
-   control's slot, or sits just below it while a turn is running, on the same trailing edge. */
+   end of the same trailing edge. "Jump to my last message" shares its look: once the reader has
+   scrolled away from the tail it takes the Stop control's slot, or sits just below it while a
+   turn is running, on the same trailing edge. */
+.mj_StopTurn,
 .mj_JumpToLastOwn {
     position: absolute;
     z-index: 2;
@@ -1781,15 +1751,18 @@ textarea {
     top: calc(var(--mj-space-2x) * 2 + 36px);
 }
 
+.mj_StopTurn svg,
 .mj_JumpToLastOwn svg {
     width: 18px;
     height: 18px;
 }
 
+.mj_StopTurn:hover,
 .mj_JumpToLastOwn:hover {
     background: var(--mj-color-bg-subtle-primary);
 }
 
+.mj_StopTurn:focus-visible,
 .mj_JumpToLastOwn:focus-visible {
     outline: 2px solid var(--mj-color-icon-accent-primary);
     outline-offset: 2px;
@@ -2031,9 +2004,6 @@ textarea {
 
 .mj_CodeBlock_copy {
     font: 400 11px/14px var(--mj-font-family-ui);
-}
-
-.mj_CodeBlock_copy {
     margin-left: auto;
     cursor: pointer;
 }
@@ -2089,44 +2059,6 @@ textarea {
 .hljs-title,
 .hljs-section,
 .hljs-name {
-    color: var(--mj-color-text-primary);
-    font-weight: 600;
-}
-
-[data-theme="dark"] .hljs {
-    background: transparent;
-    color: var(--mj-color-text-primary);
-}
-
-[data-theme="dark"] .hljs-keyword,
-[data-theme="dark"] .hljs-selector-tag,
-[data-theme="dark"] .hljs-type,
-[data-theme="dark"] .hljs-built_in {
-    color: var(--mj-color-text-action-accent);
-}
-
-[data-theme="dark"] .hljs-string,
-[data-theme="dark"] .hljs-attr,
-[data-theme="dark"] .hljs-symbol,
-[data-theme="dark"] .hljs-bullet {
-    color: var(--mj-color-text-link-external);
-}
-
-[data-theme="dark"] .hljs-comment,
-[data-theme="dark"] .hljs-quote,
-[data-theme="dark"] .hljs-meta {
-    color: var(--mj-color-text-secondary);
-}
-
-[data-theme="dark"] .hljs-number,
-[data-theme="dark"] .hljs-literal,
-[data-theme="dark"] .hljs-regexp {
-    color: var(--mj-color-text-critical-primary);
-}
-
-[data-theme="dark"] .hljs-title,
-[data-theme="dark"] .hljs-section,
-[data-theme="dark"] .hljs-name {
     color: var(--mj-color-text-primary);
     font-weight: 600;
 }
@@ -3518,7 +3450,8 @@ li.mj_AttachmentChip_error {
     flex: 1 1 auto;
 }
 
-.mj_LiveTool_toggle {
+.mj_LiveTool_toggle,
+.mj_DiffCard_header > button {
     display: inline-flex;
     width: 20px;
     height: 20px;
@@ -3532,12 +3465,14 @@ li.mj_AttachmentChip_error {
     cursor: pointer;
 }
 
-.mj_LiveTool_toggle svg {
+.mj_LiveTool_toggle svg,
+.mj_DiffCard_header > button svg {
     width: 13px;
     height: 13px;
 }
 
-.mj_LiveTool_toggle:focus-visible {
+.mj_LiveTool_toggle:focus-visible,
+.mj_DiffCard_header > button:focus-visible {
     border-radius: 4px;
     outline: 2px solid var(--mj-color-text-action-accent);
     outline-offset: 1px;
@@ -3565,32 +3500,6 @@ li.mj_AttachmentChip_error {
     align-items: center;
     gap: var(--mj-space-2x);
     padding: 8px;
-}
-
-/* v5: the expand toggle is a bare chevron, not a native button box. */
-.mj_DiffCard_header > button {
-    display: inline-flex;
-    width: 20px;
-    height: 20px;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--mj-color-text-tertiary);
-    cursor: pointer;
-}
-
-.mj_DiffCard_header > button svg {
-    width: 13px;
-    height: 13px;
-}
-
-.mj_DiffCard_header > button:focus-visible {
-    border-radius: 4px;
-    outline: 2px solid var(--mj-color-text-action-accent);
-    outline-offset: 1px;
 }
 
 .mj_DiffCard_filename {
@@ -3766,6 +3675,22 @@ button.mj_File {
 
 .mj_FileCaption {
     margin-top: 4px;
+}
+
+/* A voice note's words, under its player: marked off by a thin accent bar on the leading edge so
+   they read apart from a caption typed with the note. */
+.mj_VoiceNoteTranscript {
+    margin-top: 6px;
+    padding-inline-start: 10px;
+    border-inline-start: 3px solid color-mix(in srgb, var(--mj-color-text-action-accent) 45%, transparent);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.mj_VoiceNoteTranscribing {
+    margin-top: 6px;
+    font-style: italic;
+    color: var(--mj-color-text-secondary);
 }
 
 /* Reaped attachment (server media reaper): the name stays readable but muted, "Expired" takes
@@ -4503,6 +4428,11 @@ button.mj_File {
     background: var(--mj-color-bg-subtle-primary);
 }
 
+/* Take a file that has not been sent out of the message. */
+.mj_MediaViewer_remove {
+    color: var(--mj-color-text-critical-primary);
+}
+
 .mj_MediaViewer_download:disabled {
     cursor: default;
     opacity: 0.6;
@@ -4662,6 +4592,13 @@ button.mj_File {
     flex-direction: column;
     align-items: center;
     gap: var(--mj-space-2x);
+}
+
+/* The viewer's chunk could not be fetched: a small card on the scrim. */
+.mj_MediaViewer_loadFailed {
+    border-radius: var(--mj-radius-card);
+    background: var(--mj-color-bg-canvas-raised);
+    padding: var(--mj-space-4x);
 }
 
 .mj_MediaViewer_retry {

@@ -34,9 +34,11 @@ Please see LICENSE files in the repository root for full details.
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { usePinSuccessorHint } from "./pin-successor-hint";
 import type { MatronJournalClient } from "./client";
 import { UsersSettings } from "./AccountEmail";
 import { DevicesSettings } from "./DevicesSettings";
+import { PasskeySettings } from "./PasskeySettings";
 import { PeopleSettings } from "./PeopleSettings";
 import { SecuritySettings } from "./TwoFactor";
 import {
@@ -52,11 +54,19 @@ import {
     type NotifyDeviceLevel,
     type NotifyMode,
 } from "./notifications";
+import { COORDINATOR_LOCKED } from "./coordinator-consent";
 import { displayTitle } from "./SessionTag";
 import { getSnapshot, setTheme, subscribe, type ThemePref } from "./theme";
 import { plainToolCards, setPlainToolCards, subscribePlainToolCards } from "./step-phrases";
 import type { BoxDefaults, BoxDefaultsState, DefaultsState, Session, UserDefaultKey } from "./types";
-import { AUTO_ARCHIVE_CHOICES, autoArchiveLabel } from "./server-archive";
+
+/** The auto-archive choices offered in Settings, in days (0 = off). */
+export const AUTO_ARCHIVE_CHOICES: readonly number[] = [0, 14, 30, 90];
+
+/** "Off", "After 30 days" … for a stored value, including one this build does not offer. */
+export function autoArchiveLabel(days: number): string {
+    return days === 0 ? "Off" : `After ${days} day${days === 1 ? "" : "s"}`;
+}
 
 const APPEARANCE: ReadonlyArray<{ value: "system" | "light" | "dark"; label: string; pref: ThemePref }> = [
     { value: "system", label: "System", pref: null },
@@ -131,6 +141,8 @@ function choicesFor(choices: ReadonlyArray<Choice>, stored: string | null): Read
 }
 
 function NewChatDefaults({ client }: { client: MatronJournalClient }): React.ReactElement {
+    const session = useSyncExternalStore(client.subscribe, () => client.getSnapshot().session);
+    const [offerPinSuccessor, setOfferPinSuccessor] = usePinSuccessorHint(session);
     const defaults: DefaultsState | undefined = useSyncExternalStore(
         client.subscribe,
         () => client.getSnapshot().defaults,
@@ -190,6 +202,26 @@ function NewChatDefaults({ client }: { client: MatronJournalClient }): React.Rea
                     )}
                 </>
             )}
+            <div className="mj_SettingsSheet_rows">
+                <div className="mj_SettingsSheet_row mj_SettingsSheet_switchRow">
+                    <span className="mj_SettingsSheet_switchText">
+                        <span id="mj-settings-pin-successor">Offer to move pins to a new session</span>
+                        <span id="mj-settings-pin-successor-help" className="mj_SettingsSheet_help">
+                            Show a suggestion when a pinned chat has a new session.
+                        </span>
+                    </span>
+                    <button
+                        type="button"
+                        role="switch"
+                        className="mj_SettingsSheet_switch"
+                        data-setting="pin-successor-hint"
+                        aria-checked={offerPinSuccessor}
+                        aria-labelledby="mj-settings-pin-successor"
+                        aria-describedby="mj-settings-pin-successor-help"
+                        onClick={() => setOfferPinSuccessor(!offerPinSuccessor)}
+                    />
+                </div>
+            </div>
         </section>
     );
 }
@@ -355,6 +387,7 @@ function CoordinatorSettings({
     onOpenRoutines?: () => void;
 }): React.ReactElement | null {
     const state = useSyncExternalStore(client.subscribe, () => client.getSnapshot().coordinatorConsent);
+    const transferState = useSyncExternalStore(client.subscribe, () => client.getSnapshot().coordinatorTransferConsent);
     const convoId = useSyncExternalStore(client.subscribe, () => client.getSnapshot().coordinatorConvoId);
     const conversations = useSyncExternalStore(client.subscribe, () => client.getSnapshot().conversations);
     const autoSpawns = useSyncExternalStore(
@@ -362,13 +395,30 @@ function CoordinatorSettings({
         () => client.getSnapshot().userSettings,
     )?.auto_approve_coordinator_spawns;
     const autoSpawnsError = useSyncExternalStore(client.subscribe, () => client.getSnapshot().spawnApprovalError);
+    // The Coordinator and its approval switches stay disabled until the approval-key state is
+    // known to be open: a change sent unsigned to an account with a key is refused anyway.
+    const keyLock = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeyLock);
+    const keysError = useSyncExternalStore(client.subscribe, () => client.getSnapshot().approvalKeysError);
+    const locked = keyLock !== false;
+    const note = keyLock ? COORDINATOR_LOCKED : keyLock === undefined && !keysError ? "Checking…" : "";
     const [saveError, setSaveError] = useState<string>();
 
-    useEffect(() => void client.loadCoordinatorConsent(), [client]);
+    useEffect(() => {
+        void client.loadCoordinatorConsent();
+        void client.loadApprovalKeys();
+        // A key enrolled or revoked on another device meanwhile: read it again when the page is
+        // shown again, rather than on a timer.
+        const onVisible = (): void => {
+            if (document.visibilityState === "visible") void client.loadApprovalKeys();
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, [client]);
 
     const enabled = state?.enabled;
+    const transfers = transferState?.enabled;
     const known = convoId !== undefined;
-    if (enabled === undefined && !known) return null;
+    if (enabled === undefined && transfers === undefined && !known) return null;
     const conversation = convoId ? conversations.find((candidate) => candidate.id === convoId) : undefined;
     const title = convoId ? (conversation ? displayTitle(conversation) : convoId) : undefined;
     const clear = async (): Promise<void> => {
@@ -395,6 +445,7 @@ function CoordinatorSettings({
                                         <button
                                             type="button"
                                             className="mj_SettingsSheet_rowButton"
+                                            disabled={locked}
                                             onClick={onChooseCoordinator}
                                         >
                                             Change…
@@ -403,6 +454,7 @@ function CoordinatorSettings({
                                     <button
                                         type="button"
                                         className="mj_SettingsSheet_rowButton mj_SettingsSheet_rowButton_critical"
+                                        disabled={locked}
                                         onClick={() => void clear()}
                                     >
                                         Clear
@@ -416,6 +468,7 @@ function CoordinatorSettings({
                                     <button
                                         type="button"
                                         className="mj_SettingsSheet_rowButton"
+                                        disabled={locked}
                                         onClick={onChooseCoordinator}
                                     >
                                         Choose…
@@ -440,6 +493,7 @@ function CoordinatorSettings({
                             role="switch"
                             className="mj_SettingsSheet_switch"
                             data-setting="coordinator-consent"
+                            disabled={locked}
                             aria-checked={enabled}
                             aria-labelledby="mj-settings-coordinator-consent"
                             aria-describedby="mj-settings-coordinator-consent-help"
@@ -447,9 +501,33 @@ function CoordinatorSettings({
                         />
                     </div>
                 )}
+                {transfers !== undefined && (
+                    <div className="mj_SettingsSheet_row mj_SettingsSheet_switchRow">
+                        <span className="mj_SettingsSheet_switchText">
+                            <span id="mj-settings-coordinator-transfers">
+                                Let the Coordinator approve file transfers
+                            </span>
+                            <span id="mj-settings-coordinator-transfers-help" className="mj_SettingsSheet_help">
+                                Files it had another session send. Flagged files, user-only boxes and its own sends stay
+                                yours.
+                            </span>
+                        </span>
+                        <button
+                            type="button"
+                            role="switch"
+                            className="mj_SettingsSheet_switch"
+                            data-setting="coordinator-transfer-consent"
+                            disabled={locked}
+                            aria-checked={transfers}
+                            aria-labelledby="mj-settings-coordinator-transfers"
+                            aria-describedby="mj-settings-coordinator-transfers-help"
+                            onClick={() => void client.setCoordinatorTransferConsent(!transfers)}
+                        />
+                    </div>
+                )}
                 {enabled !== undefined && autoSpawns !== undefined && (
                     <div className="mj_SettingsSheet_row mj_SettingsSheet_switchRow">
-                        <span id="mj-settings-auto-spawns">Auto-approve spawns I ask for</span>
+                        <span id="mj-settings-auto-spawns">Auto-approve spawns and chat invites I ask for</span>
                         <button
                             type="button"
                             role="switch"
@@ -463,6 +541,23 @@ function CoordinatorSettings({
                             }
                         />
                     </div>
+                )}
+                {/* Always mounted, so a lock that arrives later is announced; empty it takes no room. */}
+                <p className={note ? "mj_SettingsSheet_help" : "mj_SrOnly"} data-setting="approval-lock" role="status">
+                    {note}
+                </p>
+                {keysError && keyLock === undefined && (
+                    <p className="mj_SettingsSheet_help mj_SettingsSheet_lockNote_retry" role="alert">
+                        <span>{keysError}</span>
+                        <button
+                            type="button"
+                            className="mj_SettingsSheet_rowButton"
+                            data-setting="approval-keys-retry"
+                            onClick={() => void client.loadApprovalKeys()}
+                        >
+                            Retry
+                        </button>
+                    </p>
                 )}
                 {onOpenRoutines && (
                     <div className="mj_SettingsSheet_row">
@@ -481,6 +576,11 @@ function CoordinatorSettings({
             {state?.error ? (
                 <p className="mj_SettingsSheet_error" role="alert">
                     Couldn't save: {state.error}
+                </p>
+            ) : null}
+            {transferState?.error ? (
+                <p className="mj_SettingsSheet_error" role="alert">
+                    Couldn't save: {transferState.error}
                 </p>
             ) : null}
             {autoSpawnsError ? (
@@ -788,17 +888,15 @@ export function SettingsSheet({
                 ) ?? []),
             ];
             if (focusable.length === 0) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
+            // The control Tab would leave from, and the one it wraps to (reversed for Shift+Tab).
+            const [from, to] = event.shiftKey
+                ? [focusable[0], focusable[focusable.length - 1]]
+                : [focusable[focusable.length - 1], focusable[0]];
             // On the dialog itself (where focus lands on open, or after a click on the sheet chrome)
             // counts as outside the controls: either direction would otherwise step out of the sheet.
-            const onButton = focusable.includes(document.activeElement as HTMLElement);
-            if (event.shiftKey && (document.activeElement === first || !onButton)) {
+            if (document.activeElement === from || !focusable.includes(document.activeElement as HTMLElement)) {
                 event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && (document.activeElement === last || !onButton)) {
-                event.preventDefault();
-                first.focus();
+                to.focus();
             }
         };
         document.addEventListener("keydown", onKey);
@@ -897,6 +995,7 @@ export function SettingsSheet({
                     </div>
                 </section>
                 <SecuritySettings client={client} onPasswordChanged={() => setDevicesRevision((n) => n + 1)} />
+                <PasskeySettings client={client} />
                 <DevicesSettings client={client} session={session} revision={devicesRevision} />
                 <PeopleSettings client={client} session={session} />
                 <UsersSettings client={client} />

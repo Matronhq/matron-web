@@ -18,6 +18,7 @@ import webpack from "webpack";
 import "webpack-dev-server";
 
 import packageJson from "./package.json" with { type: "json" };
+import { shellFiles } from "./scripts/pwa/shell-list.mjs";
 
 dotenv.config();
 
@@ -36,6 +37,37 @@ class VersionAssetPlugin {
                     stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
                 },
                 () => compilation.emitAsset("version", new webpack.sources.RawSource(this.version)),
+            );
+        });
+    }
+}
+
+// Lazy chunks fetched on first use rather than at idle, by webpackChunkName. They go in the shell
+// so an installed app can still open them offline.
+const SHELL_ON_FIRST_USE = ["media-viewer"];
+
+// Writes the offline shell list into sw.js: the page ("./"), the main entry's bundles, the
+// chunks named in SHELL_ON_FIRST_USE and the woff2 fonts, all with content hashes (shell-list.mjs).
+// The list changes with every build that changes the app, so the browser sees a new worker and
+// refreshes the cache (shell-sw.ts).
+class ShellListPlugin {
+    apply(compiler) {
+        compiler.hooks.thisCompilation.tap("ShellListPlugin", (compilation) => {
+            compilation.hooks.processAssets.tap(
+                { name: "ShellListPlugin", stage: webpack.Compilation.PROCESS_ASSETS_STAGE_PRE_PROCESS },
+                () => {
+                    const list = shellFiles(compilation, SHELL_ON_FIRST_USE);
+                    const build = createHash("sha256").update(list.join("\n")).digest("hex").slice(0, 12);
+                    const marker = "self.__MATRON_SHELL__";
+                    compilation.updateAsset("sw.js", (source) => {
+                        const text = source.source().toString();
+                        const at = text.indexOf(marker);
+                        if (at < 0) throw new Error("ShellListPlugin: sw.js has no " + marker);
+                        const replaced = new webpack.sources.ReplaceSource(source);
+                        replaced.replace(at, at + marker.length - 1, `(${JSON.stringify({ files: list, build })})`);
+                        return replaced;
+                    });
+                },
             );
         });
     }
@@ -113,6 +145,37 @@ export default (_environment, arguments_) => {
             extensions: [".js", ".json", ".ts", ".tsx"],
         },
         optimization: {
+            // The chunks are content-hashed; use the shortest export names in production.
+            mangleExports: development ? false : "size",
+            splitChunks: {
+                cacheGroups: {
+                    // Only the small early entrypoints and their UI helpers share a chunk.
+                    // The full Settings screens remain in their own signed-in lazy graph.
+                    earlyDialogs: {
+                        test: /[\\/]journal[\\/](?:TwoFactorSignIn|two-factor-controls|device-sheet|ContactInviteSheets|contacts|invite-ask)\.(?:ts|tsx)$/,
+                        name: "early-dialogs",
+                        chunks: "async",
+                        enforce: true,
+                    },
+                    // The lazy highlighter is always loaded with its exclusive vendor.
+                    // Keep them together, saving a request without widening the entry path.
+                    highlighting: {
+                        test: /[\\/](?:journal[\\/]highlighter\.ts$|node_modules[\\/](?:highlight\.js|lowlight)[\\/])/,
+                        chunks: "async",
+                        name: "highlighting",
+                        enforce: true,
+                    },
+                    // The inbox and chat tasks pane both render ItemRow. It is below webpack's
+                    // default size threshold, so without this they each ship a copy.
+                    itemRow: {
+                        test: /[\\/]tracker[\\/]ItemRow\.tsx$/,
+                        chunks: "async",
+                        minChunks: 2,
+                        minSize: 0,
+                        reuseExistingChunk: true,
+                    },
+                },
+            },
             // pdf.js ships pdf.worker.min.mjs already minified; re-running Terser over it breaks
             // its private fields ("Private field '#T' must be declared in an enclosing class"),
             // so exclude it. Same plugin + options as webpack's default minimizer.
@@ -121,7 +184,7 @@ export default (_environment, arguments_) => {
                     exclude: /pdf\.worker\.min\..*\.mjs$/,
                     // The output is an ES module bundle for modern browsers (see browserslist), so
                     // Terser may use ES2020 syntax and module scope when it shortens code.
-                    terserOptions: { ecma: 2020, module: true, compress: { passes: 2 } },
+                    terserOptions: { ecma: 2020, module: true, compress: { passes: 2, inline: 1 } },
                 }),
                 // Webpack minifies only JS by default. Without this the stylesheet ships with its
                 // comments and indentation, nearly doubling its compressed size.
@@ -180,8 +243,12 @@ export default (_environment, arguments_) => {
             new webpack.DefinePlugin({
                 "process.env.VERSION": JSON.stringify(version),
                 "process.env.PUBLIC_PATH": JSON.stringify(publicPath),
+                // The off switch for the offline shell: sw.js clears its caches and unregisters,
+                // and pages stop registering it (shell-sw.ts, app-worker.ts).
+                "process.env.OFFLINE_SHELL_OFF": JSON.stringify(process.env.OFFLINE_SHELL_OFF === "1" ? "1" : ""),
             }),
             new VersionAssetPlugin(version),
+            new ShellListPlugin(),
         ],
         devServer: {
             host: "127.0.0.1",

@@ -28,6 +28,7 @@ import { JournalApiError } from "./api";
 import { formatClockTime } from "./date-format";
 import { PromptGlyph } from "./icons";
 import { MarkdownBody } from "./markdown";
+import { formatMediaSize } from "./media-viewer";
 import { plural } from "./tracker/format";
 import type { InviteAskAnswer, InviteAskDecision } from "./contacts";
 import { InviteAskSection } from "./deferred-ui";
@@ -372,12 +373,7 @@ export function handoverCountsText(details: HandoverDetails): string {
     return parts.length ? parts.join(" · ") : "Nothing but the brief";
 }
 
-function formatSize(bytes: number | null): string {
-    if (bytes === null) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+export const formatSize = (bytes: number | null): string => formatMediaSize(bytes) ?? "";
 
 export const HANDOVER_REPLY_HINT =
     "To say why, or to ask for changes, reply on the item: your reply goes to the agent.";

@@ -16,6 +16,7 @@ Please see LICENSE files in the repository root for full details.
  */
 
 import { agentChatAskId, agentChatCardKey, parseAgentChatRequest } from "./agent-chat";
+import { isLiveDeviceKey } from "./passkeys";
 import { asString, type EventPayload, findSpawnConsentRows, type JournalEvent, type SpawnConsentRows } from "./types";
 
 export interface CoordinatorDecision {
@@ -163,9 +164,39 @@ export function resetSessionStops(): void {
 
 // ── The switch (Settings → Coordinator) ───────────────────────────────────────────────────────
 
+/** `transfer_consent` from a GET or PUT /coordinator body; undefined from a journal without the switch. */
+export function parseCoordinatorTransferConsent(raw: unknown): boolean | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const consent = (raw as { transfer_consent?: unknown }).transfer_consent;
+    return typeof consent === "boolean" ? consent : undefined;
+}
+
 /** `consent` from a GET or PUT /coordinator body; undefined from a journal without the switch. */
 export function parseCoordinatorConsent(raw: unknown): boolean | undefined {
     if (!raw || typeof raw !== "object") return undefined;
     const consent = (raw as { consent?: unknown }).consent;
     return typeof consent === "boolean" ? consent : undefined;
 }
+
+// ── Approval keys (Settings → Coordinator) ────────────────────────────────────────────────────
+
+/**
+ * Whether the account has a live approval key, from GET /approval-keys `{keys}`. With one, the
+ * journal takes a change of the Coordinator or of its consent switches only with a statement
+ * signed by a key attached to the calling device; the web app holds no key, so those rows are
+ * changed on a phone or desktop app instead. As on the journal, a key is live exactly while
+ * `revoked_at` is null; keys do not expire. `enabled` is not consulted: with keys switched off on the
+ * journal, an account that has keys still fails closed (no nonce, so no signed change can pass).
+ * Undefined for an answer it cannot read.
+ */
+export function parseApprovalKeyLock(raw: unknown): boolean | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const keys = (raw as { keys?: unknown }).keys;
+    if (!Array.isArray(keys)) return undefined;
+    // A passkey never turns the guards on: only a key on a phone or Mac does.
+    return keys.some((key) => !!key && typeof key === "object" && isLiveDeviceKey(key as Record<string, unknown>));
+}
+
+/** What Settings says where the account's approval key locks a Coordinator change. */
+export const COORDINATOR_LOCKED =
+    "Change this on your iPhone or Mac. Your account's approval key protects the Coordinator settings.";

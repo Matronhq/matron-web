@@ -24,6 +24,7 @@ import { ItemDetail } from "./ItemDetail";
 import { ItemsInbox } from "./ItemsInbox";
 import { MemoriesList } from "./MemoriesList";
 import { MemoryDetail } from "./MemoryDetail";
+import { scopeSuggestions } from "./memory-scope";
 import { MissionDetail } from "./MissionDetail";
 import { MissionsList } from "./MissionsList";
 import { ProjectPage } from "./ProjectPage";
@@ -106,6 +107,15 @@ export function TrackerPane({
 
     // Did the last load of the selected item fail? The error is keyed to the item, so a failure
     // for an earlier selection never shows against this one.
+    // A question that needs the approval key is on screen: learn where this browser's passkey
+    // stands, if nothing has read it yet.
+    const shownItem = state.trackerItem;
+    const asksForKey =
+        !!shownItem && (shownItem.item.step_up === true || shownItem.comments.some((entry) => entry.step_up === true));
+    const passkeyKnown = state.passkey !== undefined;
+    useEffect(() => {
+        if (asksForKey && !passkeyKnown) void client.loadApprovalKeys();
+    }, [asksForKey, passkeyKnown, client]);
     const selectedItemLoadFailed = selectedItemId != null && state.itemLoadError?.id === String(selectedItemId);
     const retryItem = (): void => {
         if (selectedItemId != null) void client.loadItem(selectedItemId);
@@ -174,6 +184,9 @@ export function TrackerPane({
                         comments={state.trackerItem.comments}
                         client={client}
                         onBack={backFromItem}
+                        passkey={state.passkey}
+                        passkeyRefusedItems={state.passkeyRefusedItems}
+                        passkeyBusy={state.passkeyBusy === true}
                     />
                 </>
             );
@@ -254,6 +267,10 @@ export function TrackerPane({
                         memory={memory}
                         client={client}
                         onBack={() => client.closeTrackerMemory()}
+                        suggestions={scopeSuggestions(
+                            state.memories,
+                            (state.agents ?? []).map((agent) => agent.name),
+                        )}
                     />
                 );
             }

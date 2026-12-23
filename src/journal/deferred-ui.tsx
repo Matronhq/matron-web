@@ -6,7 +6,7 @@ Please see LICENSE files in the repository root for full details.
 */
 
 /*
- * The sheets and panes that load in their own chunk (see lazy.tsx), each with the frame it shows
+ * The sheets and panes that load lazily (see lazy.tsx), each with the frame it shows
  * if it is opened before its chunk has arrived. Import them from here, never from their modules,
  * or the code lands back in the initial bundle.
  */
@@ -18,14 +18,14 @@ import { CloseIcon } from "./icons";
 import { deferred } from "./lazy";
 
 type SettingsSheetProps = ComponentProps<typeof import("./SettingsSheet").SettingsSheet>;
-type AcceptInviteSheetProps = ComponentProps<typeof import("./PeopleSettings").AcceptInviteSheet>;
-type MintedInviteSheetProps = ComponentProps<typeof import("./PeopleSettings").MintedInviteSheet>;
+type AcceptInviteSheetProps = ComponentProps<typeof import("./ContactInviteSheets").AcceptInviteSheet>;
+type MintedInviteSheetProps = ComponentProps<typeof import("./ContactInviteSheets").MintedInviteSheet>;
 type InviteAskSectionProps = ComponentProps<typeof import("./invite-ask").InviteAskSection>;
 type CoordinatorChooserProps = ComponentProps<typeof import("./CoordinatorSheets").CoordinatorChooserSheet>;
 type RoutinesSheetProps = ComponentProps<typeof import("./CoordinatorSheets").RoutinesSheet>;
 type ChatTasksPaneProps = ComponentProps<typeof import("./tracker/ChatTasksPane").ChatTasksPane>;
 type TrackerPaneProps = ComponentProps<typeof import("./tracker/TrackerPane").TrackerPane>;
-type TwoFactorSignInProps = ComponentProps<typeof import("./TwoFactor").TwoFactorSignIn>;
+type TwoFactorSignInProps = ComponentProps<typeof import("./TwoFactorSignIn").TwoFactorSignIn>;
 type ForgotPasswordFormProps = ComponentProps<typeof import("./PasswordReset").ForgotPasswordForm>;
 type ResetPasswordPageProps = ComponentProps<typeof import("./PasswordReset").ResetPasswordPage>;
 
@@ -92,8 +92,10 @@ export function SheetFrame({
     );
 }
 
+// Settings and contact invites are already preloaded together at idle. Sharing their chunk
+// saves repeated bundle overhead without moving any of this UI into the initial download.
 export const SettingsSheet = deferred<SettingsSheetProps>(
-    () => import("./SettingsSheet").then((module) => module.SettingsSheet),
+    () => import(/* webpackChunkName: "settings" */ "./SettingsSheet").then((module) => module.SettingsSheet),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_SettingsScrim"
@@ -201,7 +203,7 @@ export function TrackerFrame({ close, failed }: { close: () => void; failed: boo
  * download; the screen starts fetching it when the password is submitted.
  */
 export const TwoFactorSignIn = deferred<TwoFactorSignInProps>(
-    () => import("./TwoFactor").then((module) => module.TwoFactorSignIn),
+    () => import("./TwoFactorSignIn").then((module) => module.TwoFactorSignIn),
     (props, failed) => (
         <div className="mj_LoginForm mj_TwoFactorStep" aria-busy={!failed}>
             {failed ? (
@@ -266,7 +268,7 @@ export const ResetPasswordPage = deferred<ResetPasswordPageProps>(
 );
 
 export const AcceptInviteSheet = deferred<AcceptInviteSheetProps>(
-    () => import("./PeopleSettings").then((module) => module.AcceptInviteSheet),
+    () => import("./ContactInviteSheets").then((module) => module.AcceptInviteSheet),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_UploadConfirm_scrim mj_DeviceSheet_scrim"
@@ -283,7 +285,7 @@ export const AcceptInviteSheet = deferred<AcceptInviteSheetProps>(
  * does) the frame shows the link as text, and closing it only drops a link already on screen.
  */
 export const MintedInviteSheet = deferred<MintedInviteSheetProps>(
-    () => import("./PeopleSettings").then((module) => module.MintedInviteSheet),
+    () => import("./ContactInviteSheets").then((module) => module.MintedInviteSheet),
     (props) => <MintedInviteFrame {...props} />,
 );
 
@@ -315,6 +317,6 @@ function MintedInviteFrame({ link, onClose }: MintedInviteSheetProps): React.Rea
 
 /** An invite ask's buttons on its card: nothing until its chunk arrives. */
 export const InviteAskSection = deferred<InviteAskSectionProps>(
-    () => import("./invite-ask").then((module) => module.InviteAskSection),
+    () => import(/* webpackChunkName: "settings" */ "./invite-ask").then((module) => module.InviteAskSection),
     () => null,
 );

@@ -38,6 +38,7 @@ function fakeClient(over: Record<string, unknown> = {}): MatronJournalClient {
     return {
         loadMissions: jest.fn().mockResolvedValue(undefined),
         loadInbox: jest.fn().mockResolvedValue(undefined),
+        setInboxContextWanted: jest.fn(),
         loadItem: jest.fn().mockResolvedValue(undefined),
         loadMission: jest.fn().mockResolvedValue(undefined),
         loadMemories: jest.fn().mockResolvedValue(undefined),
