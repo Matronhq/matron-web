@@ -488,7 +488,9 @@ function CodeBlock({ node, source, children, ...props }: CodeBlockProps): React.
     async function handleCopy(): Promise<void> {
         const operation = ++copyOperationRef.current;
         clearCopyTimer();
-        const copied = await copyText(raw);
+        // A fence's source ends in a line break that isn't part of the code: pasted into an address
+        // bar or a shell it becomes a stray %0A or runs the command.
+        const copied = await copyText(raw.replace(/[\r\n]+$/, ""));
         if (!mountedRef.current || operation !== copyOperationRef.current) return;
         setCopyLabel(copied ? "copied" : "copy failed");
         clearCopyTimer();

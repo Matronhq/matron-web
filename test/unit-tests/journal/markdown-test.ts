@@ -216,10 +216,10 @@ test("renders one code-block header with language and a wired copy button", asyn
     expect(language?.textContent).toBe("ts");
     expect(button).not.toBeNull();
     await act(async () => button!.click());
-    expect(copyTextMock).toHaveBeenCalledWith("const answer = 42;\n");
+    expect(copyTextMock).toHaveBeenCalledWith("const answer = 42;");
 });
 
-test("copies the exact raw fenced source and gates the success label on copyText", async () => {
+test("copies the raw fenced source without its trailing line break and gates the success label on copyText", async () => {
     copyTextMock.mockResolvedValue(true);
     const container = await renderMarkdown("```ts\nconst first = 1;\n  const indented = 2;\n```");
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]');
@@ -227,18 +227,18 @@ test("copies the exact raw fenced source and gates the success label on copyText
     expect(button).not.toBeNull();
     await act(async () => button!.click());
 
-    expect(copyTextMock).toHaveBeenCalledWith("const first = 1;\n  const indented = 2;\n");
+    expect(copyTextMock).toHaveBeenCalledWith("const first = 1;\n  const indented = 2;");
     expect(button?.textContent).toBe("copied");
 });
 
-test("copies CRLF line endings from a fenced block verbatim", async () => {
+test("keeps CRLF line endings inside a fenced block and drops the trailing one", async () => {
     copyTextMock.mockResolvedValue(true);
     const container = await renderMarkdown("```ts\r\nconst first = 1;\r\n  const indented = 2;\r\n```");
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]');
 
     await act(async () => button!.click());
 
-    expect(copyTextMock).toHaveBeenCalledWith("const first = 1;\r\n  const indented = 2;\r\n");
+    expect(copyTextMock).toHaveBeenCalledWith("const first = 1;\r\n  const indented = 2;");
 });
 
 test("does not add a trailing newline when copying an unterminated fence", async () => {
