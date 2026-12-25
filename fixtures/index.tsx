@@ -30,7 +30,7 @@ import type { Routine } from "../src/journal/routines";
 import type { ClientState, Conversation, JournalEvent, Session } from "../src/journal/types";
 import "../src/journal/shell.pcss";
 import "../src/journal/journal.pcss";
-import "../src/journal/tracker.pcss";
+import "../src/journal/tracker-cards.pcss";
 import "../src/journal/coordinator.pcss";
 
 const SESSION: Session = {

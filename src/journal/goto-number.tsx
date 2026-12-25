@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 
 import type { MatronJournalClient } from "./client";
 import { isMacPlatform, modalDialogOpen } from "./jump-to-message";
-import { SheetHead, useSheetLifecycle } from "./PinDialogs";
+import { SheetHead, useSheetLifecycle } from "./sheet-parts";
 import type { NumberLookup, NumberLookupKind, NumberLookupOutcome } from "./types";
 import { useFocusTrap } from "./use-focus-trap";
 

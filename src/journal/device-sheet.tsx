@@ -8,7 +8,7 @@ Please see LICENSE files in the repository root for full details.
 // Shared dialog primitives, used by Settings, sign-in and contact invites.
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SheetHead } from "./PinDialogs";
+import { SheetHead } from "./sheet-parts";
 
 /** The shared copy of a bare error message for the settings sheets. */
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "Something went wrong.");

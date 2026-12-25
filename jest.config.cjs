@@ -4,6 +4,8 @@ module.exports = {
     testMatch: ["<rootDir>/test/unit-tests/journal/**/*-test.ts", "<rootDir>/src/journal/__tests__/**/*.test.{ts,tsx}"],
     transform: { "^.+\\.[jt]sx?$": "babel-jest", "^.+/scripts/.+\\.mjs$": "babel-jest" },
     transformIgnorePatterns: [],
+    // Components that load on demand import their own stylesheet; tests need none of it.
+    moduleNameMapper: { "\\.pcss$": "<rootDir>/test/style-stub.cjs" },
     setupFiles: ["<rootDir>/test/setup.cjs"],
     modulePathIgnorePatterns: ["<rootDir>/.nx/"],
     collectCoverageFrom: ["<rootDir>/src/journal/**/*.{ts,tsx}", "!<rootDir>/src/journal/index.tsx"],
