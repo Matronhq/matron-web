@@ -17,7 +17,7 @@ import React, {
     type ReactNode,
 } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import remarkGfm from "./remark-gfm-parse";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 

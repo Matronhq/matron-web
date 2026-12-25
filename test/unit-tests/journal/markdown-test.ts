@@ -85,6 +85,14 @@ test("renders GFM tables, task lists, and strikethrough", async () => {
     expect(container.querySelector("del")?.textContent).toBe("removed");
 });
 
+test("renders GFM bare links and footnotes", async () => {
+    const container = await renderMarkdown("See www.example.com for more.[^1]\n\n[^1]: The small print.");
+
+    expect(container.querySelector('a[href="http://www.example.com"]')?.textContent).toBe("www.example.com");
+    expect(container.querySelector("sup a")?.getAttribute("href")).toMatch(/fn-1$/);
+    expect(container.querySelector("section.footnotes li")?.textContent).toContain("The small print.");
+});
+
 test("highlights a TypeScript fence using its ts alias", async () => {
     const container = await renderMarkdown("```ts\nconst answer: number = 42;\n```");
     const code = container.querySelector("code");
