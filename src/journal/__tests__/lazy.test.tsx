@@ -278,6 +278,46 @@ describe("SheetFrame", () => {
         expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/Couldn't load/);
         opener.remove();
     });
+
+    it("holding typing, keeps plain keys from the field behind it and lets browser shortcuts through", () => {
+        const field = document.createElement("textarea");
+        const seen: string[] = [];
+        field.addEventListener("keydown", (event) => seen.push(event.key));
+        document.body.append(field);
+        field.focus();
+        const onClose = jest.fn();
+        act(() =>
+            root.render(
+                <SheetFrame
+                    scrimClassName="mj_UploadConfirm_scrim"
+                    sheetClassName="mj_CommandPalette"
+                    label="Slash commands"
+                    failed={false}
+                    onClose={onClose}
+                    holdTyping
+                />,
+            ),
+        );
+        const press = (init: KeyboardEventInit): KeyboardEvent => {
+            const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+            act(() => void field.dispatchEvent(event));
+            return event;
+        };
+
+        expect(press({ key: "a" }).defaultPrevented).toBe(true);
+        expect(press({ key: "Enter" }).defaultPrevented).toBe(true);
+        expect(seen).toEqual([]);
+        expect(press({ key: "r", ctrlKey: true }).defaultPrevented).toBe(false);
+        expect(seen).toEqual(["r"]);
+        press({ key: "Escape" });
+        expect(onClose).toHaveBeenCalledTimes(1);
+
+        // Once the frame has gone, the field has its keys back.
+        act(() => root.render(<></>));
+        expect(press({ key: "b" }).defaultPrevented).toBe(false);
+        expect(seen).toEqual(["r", "b"]);
+        field.remove();
+    });
 });
 
 describe("pane frames", () => {

@@ -47,8 +47,12 @@ const LOAD_FAILED = "Couldn't load this. Check your connection and try again.";
  * so focus stays on the opener rather than moving to the page behind. The frame takes no focus
  * itself: the real component remembers the element focused when it mounts, to return to on close,
  * and that must still be the opener.
+ *
+ * `holdTyping` is for a frame opened from the keyboard while a text field has focus: it also
+ * keeps every other plain key from reaching that field, so nothing is typed or sent behind the
+ * frame. Keys with ⌘ or Ctrl still reach the browser.
  */
-function useModalKeys(onClose: () => void, active = true): void {
+function useModalKeys(onClose: () => void, active = true, holdTyping = false): void {
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
     useEffect(() => {
@@ -58,12 +62,17 @@ function useModalKeys(onClose: () => void, active = true): void {
                 event.preventDefault();
             } else if (event.key === "Escape") {
                 event.preventDefault();
+                if (holdTyping) event.stopPropagation();
                 onCloseRef.current();
+            } else if (holdTyping && !event.metaKey && !event.ctrlKey) {
+                event.preventDefault();
+                event.stopPropagation();
             }
         };
-        document.addEventListener("keydown", onKeyDown);
-        return () => document.removeEventListener("keydown", onKeyDown);
-    }, [active]);
+        // Capturing, so a held key is stopped before the focused field's own handlers see it.
+        document.addEventListener("keydown", onKeyDown, holdTyping);
+        return () => document.removeEventListener("keydown", onKeyDown, holdTyping);
+    }, [active, holdTyping]);
 }
 
 /** An empty modal sheet in the given classes. */
@@ -73,14 +82,17 @@ export function SheetFrame({
     label,
     failed,
     onClose,
+    holdTyping = false,
 }: {
     scrimClassName: string;
     sheetClassName: string;
     label: string;
     failed: boolean;
     onClose: () => void;
+    /** Keep typing from reaching the field behind the frame (see useModalKeys). */
+    holdTyping?: boolean;
 }): React.ReactElement {
-    useModalKeys(onClose);
+    useModalKeys(onClose, true, holdTyping);
     return createPortal(
         <div
             className={scrimClassName}
@@ -348,7 +360,10 @@ export const PinDialog = deferred<PinDialogProps>(
     ),
 );
 
-/** The slash-command palette behind its keyboard shortcut. */
+/**
+ * The slash-command palette behind its keyboard shortcut. The shortcut leaves focus in the
+ * composer, so its frame holds typing: the loaded palette never lets a key through to the draft.
+ */
 export const CommandPalette = deferred<CommandPaletteProps>(
     () => import(/* webpackChunkName: "settings" */ "./CommandPalette").then((module) => module.CommandPalette),
     (props, failed) => (
@@ -358,6 +373,7 @@ export const CommandPalette = deferred<CommandPaletteProps>(
             label="Slash commands"
             failed={failed}
             onClose={props.onClose}
+            holdTyping
         />
     ),
 );
