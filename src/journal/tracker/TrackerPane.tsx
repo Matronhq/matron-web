@@ -30,6 +30,7 @@ import { MissionsList } from "./MissionsList";
 import { ProjectPage } from "./ProjectPage";
 import { ProjectsDashboard } from "./ProjectsDashboard";
 import { SearchPage } from "./SearchPage";
+import "../tracker.pcss";
 
 export function TrackerPane({
     client,
