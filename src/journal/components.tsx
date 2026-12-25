@@ -89,7 +89,6 @@ import { dateTimeFormat, formatClockTime } from "./date-format";
 import {
     AcceptInviteSheet,
     ChatTasksPane,
-    CommandPalette,
     CoordinatorChooserSheet,
     MediaBrowserSheet,
     MintedInviteSheet,
@@ -113,6 +112,7 @@ import { renderSnippet } from "./snippet";
 
 export { renderSnippet };
 import type { PinDialogTarget } from "./PinDialogs";
+import { CommandPalette } from "./CommandPalette";
 import { shortcutLabel, useAppShortcuts, useShortcutCommand } from "./shortcuts";
 import { usePinSuccessorHint } from "./pin-successor-hint";
 import { pinGlyph, successorHintText } from "./pins";
