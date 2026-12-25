@@ -21,8 +21,12 @@ type SettingsSheetProps = ComponentProps<typeof import("./SettingsSheet").Settin
 type AcceptInviteSheetProps = ComponentProps<typeof import("./ContactInviteSheets").AcceptInviteSheet>;
 type MintedInviteSheetProps = ComponentProps<typeof import("./ContactInviteSheets").MintedInviteSheet>;
 type InviteAskSectionProps = ComponentProps<typeof import("./invite-ask").InviteAskSection>;
-type CoordinatorChooserProps = ComponentProps<typeof import("./CoordinatorSheets").CoordinatorChooserSheet>;
-type RoutinesSheetProps = ComponentProps<typeof import("./CoordinatorSheets").RoutinesSheet>;
+type CoordinatorChooserProps = ComponentProps<
+    typeof import(/* webpackChunkName: "settings" */ "./CoordinatorSheets").CoordinatorChooserSheet
+>;
+type RoutinesSheetProps = ComponentProps<
+    typeof import(/* webpackChunkName: "settings" */ "./CoordinatorSheets").RoutinesSheet
+>;
 type ChatTasksPaneProps = ComponentProps<typeof import("./tracker/ChatTasksPane").ChatTasksPane>;
 type TrackerPaneProps = ComponentProps<typeof import("./tracker/TrackerPane").TrackerPane>;
 type TwoFactorSignInProps = ComponentProps<typeof import("./TwoFactorSignIn").TwoFactorSignIn>;
@@ -96,8 +100,10 @@ export function SheetFrame({
     );
 }
 
-// Settings and contact invites are already preloaded together at idle. Sharing their chunk
-// saves repeated bundle overhead without moving any of this UI into the initial download.
+// Settings, contact invites, the Coordinator sheets and the small dialogs further down are all
+// preloaded together at idle. Sharing one chunk ("settings") saves repeated bundle overhead and
+// keeps code they share, such as the pin sheets' conversation chooser, from shipping twice,
+// without moving any of this UI into the initial download.
 export const SettingsSheet = deferred<SettingsSheetProps>(
     () => import(/* webpackChunkName: "settings" */ "./SettingsSheet").then((module) => module.SettingsSheet),
     (props, failed) => (
@@ -112,7 +118,10 @@ export const SettingsSheet = deferred<SettingsSheetProps>(
 );
 
 export const CoordinatorChooserSheet = deferred<CoordinatorChooserProps>(
-    () => import("./CoordinatorSheets").then((module) => module.CoordinatorChooserSheet),
+    () =>
+        import(/* webpackChunkName: "settings" */ "./CoordinatorSheets").then(
+            (module) => module.CoordinatorChooserSheet,
+        ),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_UploadConfirm_scrim"
@@ -125,7 +134,7 @@ export const CoordinatorChooserSheet = deferred<CoordinatorChooserProps>(
 );
 
 export const RoutinesSheet = deferred<RoutinesSheetProps>(
-    () => import("./CoordinatorSheets").then((module) => module.RoutinesSheet),
+    () => import(/* webpackChunkName: "settings" */ "./CoordinatorSheets").then((module) => module.RoutinesSheet),
     (props, failed) => (
         <SheetFrame
             scrimClassName="mj_UploadConfirm_scrim"
