@@ -17,7 +17,7 @@ import { MatronJournalClient } from "./client";
 import { MatronApp } from "./components";
 import "./shell.pcss";
 import "./journal.pcss";
-import "./tracker.pcss";
+import "./tracker-cards.pcss";
 import "./coordinator.pcss";
 
 const container = document.getElementById("matron");

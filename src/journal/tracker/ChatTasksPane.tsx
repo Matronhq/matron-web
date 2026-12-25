@@ -22,6 +22,7 @@ import type { ChatTasksState, Conversation, TrackerItem, TrackerItemCreate } fro
 import { chatTaskSections } from "./chat-tasks";
 import { itemOriginTitle, kindLabel } from "./format";
 import { ItemRow } from "./ItemRow";
+import "../tracker.pcss";
 
 const CREATABLE_KINDS: readonly TrackerItemCreate["kind"][] = ["task", "question", "decision"];
 const TASK_DRAG_TYPE = "application/x-matron-task";

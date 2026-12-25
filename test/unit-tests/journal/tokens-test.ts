@@ -8,9 +8,15 @@ Please see LICENSE files in the repository root for full details.
 import { readdirSync, readFileSync } from "node:fs";
 
 const SHELL = readFileSync("src/journal/shell.pcss", "utf8");
-const SHEETS = ["src/journal/shell.pcss", "src/journal/journal.pcss", "src/journal/tracker.pcss"].map(
-    (p) => [p, readFileSync(p, "utf8")] as const,
-);
+// The tracker's styles are two files (the part the first screen needs, and the pages that load on
+// demand); the checks below read them as one sheet.
+const TRACKER_SHEET = ["src/journal/tracker-cards.pcss", "src/journal/tracker.pcss"]
+    .map((p) => readFileSync(p, "utf8"))
+    .join("\n");
+const SHEETS = [
+    ...["src/journal/shell.pcss", "src/journal/journal.pcss"].map((p) => [p, readFileSync(p, "utf8")] as const),
+    ["src/journal/tracker.pcss", TRACKER_SHEET] as const,
+];
 
 /** Comments stripped, so a selector mentioned in a comment can never anchor a block. */
 function stripComments(css: string): string {
