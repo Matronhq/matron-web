@@ -521,7 +521,9 @@ describe("agent_spawn answer flow", () => {
 
     it("shows the resolved-expired copy immediately on a 409 (already answered elsewhere or expired)", async () => {
         const client = signedInClient();
-        jest.spyOn(client, "answerAgentSpawn").mockRejectedValue(new JournalApiError("conflict", 409));
+        jest.spyOn(client, "answerAgentSpawn").mockRejectedValue(
+            new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" }),
+        );
         rendered = await renderEventContent(client, spawnCardEvent());
         const card = rendered.container.querySelector(".mj_PromptCard_spawn")!;
 
@@ -530,6 +532,29 @@ describe("agent_spawn answer flow", () => {
         expect(card.querySelector(".mj_PromptResolved_pending")).toBeNull();
         expect(card.querySelector(".mj_Answered")?.textContent).toBe("Already answered or expired");
         expect(card.querySelectorAll(".mj_PromptOptions button")).toHaveLength(0);
+    });
+
+    it("keeps a blocked launch answerable and retries the same request", async () => {
+        const client = signedInClient();
+        const answer = jest
+            .spyOn(client, "answerAgentSpawn")
+            .mockRejectedValueOnce(
+                new JournalApiError("blocked", 422, "continuation_blocked", undefined, {
+                    detail: "continuation_blocked",
+                }),
+            )
+            .mockResolvedValueOnce(undefined);
+        rendered = await renderEventContent(client, spawnCardEvent());
+        const card = rendered.container.querySelector(".mj_PromptCard_spawn")!;
+
+        await act(async () => findButton(card, "Approve")!.click());
+        expect(card.textContent).toContain("Review the project before trying again");
+        expect(findButton(card, "Approve")!.disabled).toBe(false);
+
+        await act(async () => findButton(card, "Approve")!.click());
+        expect(answer).toHaveBeenCalledTimes(2);
+        expect(answer).toHaveBeenLastCalledWith("spawn-1", "approve", expect.any(AbortSignal));
+        expect(card.textContent).toContain("Sending");
     });
 
     it("shows the gone copy immediately on a 404 (request row no longer exists)", async () => {

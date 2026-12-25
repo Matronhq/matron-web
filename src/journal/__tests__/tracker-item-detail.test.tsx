@@ -1578,6 +1578,25 @@ describe("ItemDetail spawn consent", () => {
         expect(client.selectConversation).toHaveBeenCalledWith("room_9", { suppressNotFound: true });
     });
 
+    it("allows denial after a blocked launch leaves the request open", async () => {
+        const client = fakeClient();
+        client.spawnConsentRows.mockResolvedValue(rows());
+        client.answerSpawnConsent.mockRejectedValueOnce(
+            new JournalApiError("blocked", 422, "continuation_blocked", undefined, { detail: "continuation_blocked" }),
+        );
+        const { container } = await render(client, consentItem());
+
+        await act(async () => button(container, "Approve")!.click());
+        expect(container.textContent).toContain("Review the project before trying again");
+        await act(async () => button(container, "Deny")!.click());
+        expect(client.answerSpawnConsent).toHaveBeenLastCalledWith(
+            expect.any(Number),
+            "sp_1",
+            "deny",
+            expect.any(AbortSignal),
+        );
+    });
+
     it("settles a 409 as already answered", async () => {
         const client = fakeClient();
         client.spawnConsentRows.mockResolvedValue(rows());

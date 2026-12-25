@@ -2134,7 +2134,12 @@ if (trackerMode === "inbox" || trackerMode === "item") {
             const outcome =
                 consentParam === "started" ? { request_id: "sp_42", outcome: "started", room_id: "c1" } : null;
             stub.spawnConsentRows = async () => ({ request: consentParam === "missing" ? null : request, outcome });
-            stub.answerAgentSpawn = () => new Promise(() => undefined);
+            stub.answerAgentSpawn = async (_id: string, decision: string) => {
+                if (consentParam === "blocked" && decision === "approve") {
+                    throw new JournalApiError("conflict", 409, "conflict", undefined, { detail: "continuation_blocked" });
+                }
+                return new Promise(() => undefined);
+            };
             tracker.inboxItems = [consentItem, ...items];
             tracker.trackerView = { open: true, view: "inbox", selectedItemId: 42 };
             tracker.trackerItem = { item: consentItem, comments: [] };
