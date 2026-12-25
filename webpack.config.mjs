@@ -165,6 +165,14 @@ export default (_environment, arguments_) => {
                         name: "highlighting",
                         enforce: true,
                     },
+                    // pdf.js and the one module that drives it load together, only when a PDF
+                    // opens. One named chunk lets the perf budget count it apart from our code.
+                    pdfViewer: {
+                        test: /[\\/](?:journal[\\/]pdf-render\.ts$|node_modules[\\/]pdfjs-dist[\\/])/,
+                        chunks: "async",
+                        name: "pdf-viewer",
+                        enforce: true,
+                    },
                     // The inbox and chat tasks pane both render ItemRow. It is below webpack's
                     // default size threshold, so without this they each ship a copy.
                     itemRow: {
