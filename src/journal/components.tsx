@@ -21,7 +21,6 @@ import { createPortal } from "react-dom";
 
 import matronLogo from "../../res/matron-logo-simple.svg";
 import { namedPastedFiles } from "./pasted-files";
-import { PasskeyPrompt } from "./PasskeySettings";
 import { UpdatePrompt } from "./update-check";
 import { leaveResetPage, takeResetLink, useForgotPasswordEnabled } from "./reset-link";
 // Loaded for its side effect: applies the saved theme and follows the system setting from first paint on.
@@ -90,8 +89,12 @@ import { dateTimeFormat, formatClockTime } from "./date-format";
 import {
     AcceptInviteSheet,
     ChatTasksPane,
+    CommandPalette,
     CoordinatorChooserSheet,
+    MediaBrowserSheet,
     MintedInviteSheet,
+    PasskeyPrompt,
+    PinDialog,
     RoutinesSheet,
     SettingsSheet,
     TrackerPane,
@@ -109,8 +112,7 @@ import { GoToNumberDialog, NumberSearchResult, useGoToNumberShortcut } from "./g
 import { renderSnippet } from "./snippet";
 
 export { renderSnippet };
-import { PinDialog, type PinDialogTarget } from "./PinDialogs";
-import { CommandPalette } from "./CommandPalette";
+import type { PinDialogTarget } from "./PinDialogs";
 import { shortcutLabel, useAppShortcuts, useShortcutCommand } from "./shortcuts";
 import { usePinSuccessorHint } from "./pin-successor-hint";
 import { pinGlyph, successorHintText } from "./pins";
@@ -201,7 +203,6 @@ import {
 } from "./markdown-preview";
 import { TrackerLinkInfoContext, type TrackerLinkInfo } from "./tracker-link-title";
 import { browserRestartCommand, browserToolsState } from "./browser-tools";
-import { MediaBrowserSheet } from "./media-browser";
 import { foldReleasedActions, type ReleasedAction } from "./queued-release";
 import { paneCoversChat, SubChatPane, type SubChatRow, useChatArea } from "./subchat-pane";
 import { chatSidePane, subtaskDescription } from "./subtask";
@@ -8270,7 +8271,10 @@ function SignedInApp({ client, state }: { client: MatronJournalClient; state: Cl
             <TrackerLinkInfoContext.Provider value={trackerLinkInfo}>
                 <div className="mj_App_wrapper">
                     <UpdatePrompt />
-                    <PasskeyPrompt client={client} />
+                    {state.passkey?.key &&
+                        (state.passkey.phase === "needs_attach" || state.passkey.phase === "awaiting_attach") && (
+                            <PasskeyPrompt client={client} />
+                        )}
                     <div ref={appContent} className="mj_App">
                         <ConversationList client={client} state={state} width={leftPanel.width} />
                         <div

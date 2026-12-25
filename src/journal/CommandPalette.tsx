@@ -16,7 +16,7 @@ Please see LICENSE files in the repository root for full details.
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { useSheetLifecycle } from "./PinDialogs";
+import { useSheetLifecycle } from "./sheet-parts";
 import { isMacPlatform, matchShortcut } from "./shortcuts";
 import { type BotCommand, CLAUDE_BRIDGE_COMMANDS, filterCommands } from "./slash-palette";
 

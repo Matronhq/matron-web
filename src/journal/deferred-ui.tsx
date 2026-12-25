@@ -28,6 +28,10 @@ type TrackerPaneProps = ComponentProps<typeof import("./tracker/TrackerPane").Tr
 type TwoFactorSignInProps = ComponentProps<typeof import("./TwoFactorSignIn").TwoFactorSignIn>;
 type ForgotPasswordFormProps = ComponentProps<typeof import("./PasswordReset").ForgotPasswordForm>;
 type ResetPasswordPageProps = ComponentProps<typeof import("./PasswordReset").ResetPasswordPage>;
+type PinDialogProps = ComponentProps<typeof import("./PinDialogs").PinDialog>;
+type CommandPaletteProps = ComponentProps<typeof import("./CommandPalette").CommandPalette>;
+type MediaBrowserSheetProps = ComponentProps<typeof import("./media-browser").MediaBrowserSheet>;
+type PasskeyPromptProps = ComponentProps<typeof import("./PasskeySettings").PasskeyPrompt>;
 
 /** Same as the tasks pane's own: below this width it covers the chat. */
 const CHAT_TASKS_OVERLAY_QUERY = "(max-width: 700px)";
@@ -318,5 +322,56 @@ function MintedInviteFrame({ link, onClose }: MintedInviteSheetProps): React.Rea
 /** An invite ask's buttons on its card: nothing until its chunk arrives. */
 export const InviteAskSection = deferred<InviteAskSectionProps>(
     () => import(/* webpackChunkName: "settings" */ "./invite-ask").then((module) => module.InviteAskSection),
+    () => null,
+);
+
+/** The pin sheets (name a pin, move a pin), opened from a conversation's menu. */
+export const PinDialog = deferred<PinDialogProps>(
+    () => import(/* webpackChunkName: "settings" */ "./PinDialogs").then((module) => module.PinDialog),
+    (props, failed) => (
+        <SheetFrame
+            scrimClassName="mj_UploadConfirm_scrim"
+            sheetClassName="mj_UploadConfirm mj_NewSessionSheet mj_PinSheet"
+            label="Pin"
+            failed={failed}
+            onClose={props.onClose}
+        />
+    ),
+);
+
+/** The slash-command palette behind its keyboard shortcut. */
+export const CommandPalette = deferred<CommandPaletteProps>(
+    () => import(/* webpackChunkName: "settings" */ "./CommandPalette").then((module) => module.CommandPalette),
+    (props, failed) => (
+        <SheetFrame
+            scrimClassName="mj_UploadConfirm_scrim mj_CommandPalette_scrim"
+            sheetClassName="mj_CommandPalette"
+            label="Slash commands"
+            failed={failed}
+            onClose={props.onClose}
+        />
+    ),
+);
+
+/** A chat's media, files and links. Its opener already renders it in a portal. */
+export const MediaBrowserSheet = deferred<MediaBrowserSheetProps>(
+    () => import(/* webpackChunkName: "settings" */ "./media-browser").then((module) => module.MediaBrowserSheet),
+    (props, failed) => (
+        <SheetFrame
+            scrimClassName="mj_MediaBrowser_scrim"
+            sheetClassName="mj_MediaBrowser"
+            label="Media, files and links"
+            failed={failed}
+            onClose={props.onClose}
+        />
+    ),
+);
+
+/**
+ * The line that offers this browser's passkey after a new sign-in. Render it only while the
+ * passkey is waiting to be set up on this sign-in, so other sessions never mount it early.
+ */
+export const PasskeyPrompt = deferred<PasskeyPromptProps>(
+    () => import(/* webpackChunkName: "settings" */ "./PasskeySettings").then((module) => module.PasskeyPrompt),
     () => null,
 );
