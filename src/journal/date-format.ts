@@ -12,7 +12,7 @@ Please see LICENSE files in the repository root for full details.
  * `toLocaleDateString`/`toLocaleTimeString` with options build one per call too.
  *
  * A formatter fixes the time zone when it is built, so the key carries the current zone: the UTC
- * offset, read on every call, and the zone's name, re-read at most once a minute because reading
+ * offset, read on every call, and the zone's name, normally re-read once a minute because reading
  * it builds a formatter. After the machine's zone changes (travel, a DST switch) the next call, or
  * one within the minute when the new zone has the same offset, builds a fresh formatter.
  */
@@ -21,17 +21,37 @@ const cache = new Map<string, Intl.DateTimeFormat>();
 const ZONE_RECHECK_MS = 60_000;
 let zone = { name: "", checkedAt: -Infinity };
 
-function zoneName(): string {
-    const now = Date.now();
-    if (now - zone.checkedAt >= ZONE_RECHECK_MS) {
-        zone = { name: new Intl.DateTimeFormat().resolvedOptions().timeZone, checkedAt: now };
+/** Read afresh for each send. A missing or invalid zone must never prevent delivery. */
+export function deviceTimeZone(): string | undefined {
+    try {
+        const name = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+        return isValidZone(name) ? name : undefined;
+    } catch {
+        return undefined;
     }
-    return zone.name;
+}
+
+export function isValidZone(name: unknown): name is string {
+    if (typeof name !== "string" || name.length > 64 || /^[+-]/.test(name) || !/[a-z]/i.test(name)) return false;
+    try {
+        new Intl.DateTimeFormat(undefined, { timeZone: name });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function deviceZoneKey(refresh = false): string {
+    const now = Date.now();
+    if (refresh || now - zone.checkedAt >= ZONE_RECHECK_MS || now < zone.checkedAt) {
+        zone = { name: deviceTimeZone() ?? "", checkedAt: now };
+    }
+    return zone.name + "|" + new Date().getTimezoneOffset();
 }
 
 /** A cached `new Intl.DateTimeFormat(locale, options)`. */
 export function dateTimeFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-    const key = `${locale ?? ""}|${new Date().getTimezoneOffset()}|${zoneName()}|${JSON.stringify(options)}`;
+    const key = `${locale ?? ""}|${deviceZoneKey()}|${JSON.stringify(options)}`;
     let format = cache.get(key);
     if (!format) {
         format = new Intl.DateTimeFormat(locale, options);

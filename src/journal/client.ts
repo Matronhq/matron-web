@@ -66,6 +66,7 @@ import {
     ROUTINES_UNSUPPORTED,
     sortRoutines,
 } from "./routines";
+import { isValidZone } from "./date-format";
 import { newestOwnMessageSeq } from "./jump-to-message";
 import { VoiceNoteLookups } from "./voice-note-lookups";
 import { othersLinkMessage, parseOwnTrackerUrl, parseTrackerLinkPath, type TrackerLinkPath } from "./link-path";
@@ -3357,7 +3358,9 @@ export class MatronJournalClient {
                 ? "autoArchiveError"
                 : "auto_approve_coordinator_spawns" in change
                   ? "spawnApprovalError"
-                  : "userSettingsError";
+                  : "time_zone" in change
+                    ? "timeZoneError"
+                    : "userSettingsError";
         this.patch({ userSettings: { ...previous, ...change }, [errorKey]: undefined });
         let heard = { ...this.settingsHeardGen };
         const write = this.settingsWrites.then(() => {
@@ -4081,9 +4084,10 @@ export class MatronJournalClient {
         if (!api) return "Not signed in.";
         const isNew = existingId === undefined;
         if (isNew && !this.state.routines?.list) await this.loadRoutines();
-        const problem = routineFormError(name, draft);
-        if (problem) return problem;
         const routines = this.state.routines;
+        const storedZone = routines?.list?.find((routine) => routine.id === existingId)?.tz;
+        const problem = routineFormError(name, draft, this.state.userSettings?.time_zone, storedZone);
+        if (problem) return problem;
         if (isNew) {
             if (!routines?.list) {
                 return routines?.unsupported
@@ -7610,25 +7614,26 @@ const zeroSettingGens = (): Record<keyof UserSettings, number> => ({
     notices: 0,
     auto_archive_days: 0,
     auto_approve_coordinator_spawns: 0,
+    time_zone: 0,
 });
 
 /** The label of a notice's one-tap answer; the journal closes the notice when it is tapped. */
 const SEEN_ACTION = "Seen";
 
-/** `{notices, auto_archive_days?, auto_approve_coordinator_spawns?}` from GET/PATCH /settings or a
- *  settings frame, or null when it does not carry a boolean `notices` (a malformed or future shape
- *  must not flip the switch). The spawn setting is read only when it is a boolean, so a journal
- *  without it leaves the switch hidden. */
+/** GET/PATCH /settings or a settings frame. Only a boolean `notices` may flip the switch.
+ *  Older journals omit optional fields, so a missing key leaves its last known value alone. */
 function parseUserSettings(raw: unknown): UserSettings | null {
     if (typeof raw !== "object" || raw === null) return null;
     const {
         notices,
         auto_archive_days: days,
         auto_approve_coordinator_spawns: spawns,
-    } = raw as { notices?: unknown; auto_archive_days?: unknown; auto_approve_coordinator_spawns?: unknown };
+        time_zone: zone,
+    } = raw as Partial<Record<keyof UserSettings, unknown>>;
     if (typeof notices !== "boolean") return null;
     return {
         notices,
+        ...(zone === null || isValidZone(zone) ? { time_zone: zone } : {}),
         ...(typeof spawns === "boolean" ? { auto_approve_coordinator_spawns: spawns } : {}),
         ...(typeof days === "number" && Number.isInteger(days) && days >= 0 ? { auto_archive_days: days } : {}),
     };

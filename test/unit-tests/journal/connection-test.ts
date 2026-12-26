@@ -52,6 +52,37 @@ describe("JournalConnection RPC transport", () => {
         jest.useRealTimers();
     });
 
+    it("reads the device zone at each send, only for messages and prompt replies", () => {
+        const { connection, internal } = harness();
+        jest.useRealTimers();
+        const send = jest.fn();
+        internal.welcomed = true;
+        internal.socket = { readyState: WebSocket.OPEN, send } as unknown as WebSocket;
+        const options = new Intl.DateTimeFormat().resolvedOptions();
+        const zone = jest.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+        const message = { op: "send", payload: { body: "hello" } };
+        zone.mockReturnValue({ ...options, timeZone: "UTC" });
+        connection.send(message);
+        zone.mockReturnValue({ ...options, timeZone: "Asia/Tokyo" });
+        connection.send(message);
+        connection.send({ op: "prompt_reply" });
+        connection.send({ op: "read" });
+        zone.mockReturnValue({ ...options, timeZone: "+05:00" });
+        expect(connection.send(message)).toBe(true);
+        zone.mockImplementation(() => {
+            throw new Error("Zone unavailable");
+        });
+        connection.send({ op: "prompt_reply" });
+        expect(send.mock.calls.map(([body]) => JSON.parse(body))).toEqual([
+            { ...message, tz: "UTC" },
+            { ...message, tz: "Asia/Tokyo" },
+            { op: "prompt_reply", tz: "Asia/Tokyo" },
+            { op: "read" },
+            { op: "send", payload: { body: "hello" } },
+            { op: "prompt_reply" },
+        ]);
+    });
+
     it("correlates an rpc response and ignores a duplicate multicast response", async () => {
         const { connection, connectionCallbacks, internal, socket } = harness();
         const send = jest.spyOn(connection, "send").mockReturnValue(true);
