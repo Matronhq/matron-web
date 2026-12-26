@@ -1983,9 +1983,9 @@ describe("MatronJournalClient notices and user settings", () => {
             internal.handleFrame({ kind: "control", op: "settings", settings: { notices: true, ...change } });
         await update({ time_zone: null });
         expect(read()).toBeNull();
-        for (const change of [{ time_zone: "Europe/Paris" }, {}, { time_zone: 42 }, { time_zone: "Unknown/Zone" }]) {
+        for (const change of [{ time_zone: "Europe/Berlin" }, {}, { time_zone: 42 }, { time_zone: "Unknown/Zone" }]) {
             await update(change);
-            expect(read()).toBe("Europe/Paris");
+            expect(read()).toBe("Europe/Berlin");
         }
     });
 

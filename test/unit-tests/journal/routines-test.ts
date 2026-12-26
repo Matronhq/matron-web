@@ -77,7 +77,7 @@ describe("routine zones", () => {
         const options = new Intl.DateTimeFormat().resolvedOptions();
         const zone = jest.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
         zone.mockReturnValue({ ...options, timeZone: "Asia/Tokyo" });
-        expect(routineDefaultZone("Europe/Paris")).toBe("Europe/Paris");
+        expect(routineDefaultZone("Europe/Berlin")).toBe("Europe/Berlin");
         expect(routineDefaultZone(null)).toBe("Asia/Tokyo");
         expect(routineDefaultZone("+01:00")).toBe("Asia/Tokyo");
         const draft = { title: "Weekly", prompt: "Review", schedule: "0 9 * * 1", tz: "+01:00" };

@@ -340,6 +340,33 @@ describe("Settings sheet (Mac grouped form)", () => {
             }
         });
 
+        it("clears a typed zone's error when another device saves a zone", async () => {
+            const list = Intl.supportedValuesOf;
+            Object.defineProperty(Intl, "supportedValuesOf", { value: undefined, configurable: true });
+            try {
+                const client = withApi({ settings: jest.fn().mockResolvedValue({ notices: true, time_zone: null }) });
+                await openSettings(client);
+                const field = () => sheet()!.querySelector<HTMLInputElement>('input[data-setting="time_zone"]')!;
+                await act(async () => {
+                    field().value = "+01:00";
+                    field().dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+                });
+                expect(field().getAttribute("aria-invalid")).toBe("true");
+                await act(async () => {
+                    await (client as unknown as { handleFrame(frame: unknown): Promise<void> }).handleFrame({
+                        kind: "control",
+                        op: "settings",
+                        settings: { notices: true, time_zone: "Asia/Tokyo" },
+                    });
+                });
+                expect(field().value).toBe("Asia/Tokyo");
+                expect(field().getAttribute("aria-invalid")).toBe("false");
+                expect(sheet()!.textContent).not.toContain("Enter a time zone name.");
+            } finally {
+                Object.defineProperty(Intl, "supportedValuesOf", { value: list, configurable: true });
+            }
+        });
+
         it("hides the home zone on an older journal", async () => {
             await openSettings(withApi({ settings: jest.fn().mockResolvedValue({ notices: true }) }));
             expect(sheet()!.querySelector('[data-setting="time_zone"]')).toBeNull();
