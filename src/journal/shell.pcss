@@ -1739,9 +1739,10 @@ label.mj_SettingsSheet_row {
     font: inherit;
 }
 
-/* A zone name reads whole on a phone; the help text beside it wraps instead. */
+/* As wide as the zone picked, not the longest zone in the list. */
 .mj_SettingsSheet_zone {
     flex: none;
+    field-sizing: content;
 }
 
 .mj_SettingsSheet_select:focus-visible {
