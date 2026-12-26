@@ -810,8 +810,8 @@ function BoxUsage({ status, now }: { status: BoxStatus | undefined; now: number 
     );
 }
 
-/** "New coordinator chat…" starts the session on this model, as on the Mac. */
-const COORDINATOR_NEW_CHAT_MODEL = "opus[1m]";
+/** "New coordinator chat…" starts the session on this model. Must be one a box offers: others are dropped. */
+const COORDINATOR_NEW_CHAT_MODEL = "opus";
 
 export function NewSessionSheet({
     client,
