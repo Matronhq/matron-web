@@ -1956,6 +1956,30 @@ describe("MatronJournalClient notices and user settings", () => {
         expect(client.getSnapshot().userSettingsError).toBeUndefined();
     });
 
+    it("turns spawn auto-approval off at once while another setting is still saving", async () => {
+        const { client, state } = makeClient({
+            userSettings: { notices: true, auto_approve_coordinator_spawns: true },
+        });
+        let answerNotices: (value: unknown) => void = () => undefined;
+        const patchSettings = jest
+            .fn()
+            .mockReturnValueOnce(new Promise((resolve) => (answerNotices = resolve)))
+            .mockResolvedValueOnce({ notices: false, auto_approve_coordinator_spawns: false })
+            .mockRejectedValueOnce(new Error("offline"));
+        (state as SettingsInternals).api = { patchSettings };
+
+        const notices = client.setNoticesSetting(false);
+        await expect(client.patchUserSettings({ auto_approve_coordinator_spawns: false })).resolves.toBe(true);
+        expect(patchSettings.mock.calls).toEqual([[{ notices: false }], [{ auto_approve_coordinator_spawns: false }]]);
+
+        // The slow answer was written before the switch went off: it must not become the value a
+        // failed save goes back to.
+        answerNotices({ notices: false, auto_approve_coordinator_spawns: true });
+        await expect(notices).resolves.toBe(true);
+        await expect(client.patchUserSettings({ auto_approve_coordinator_spawns: true })).resolves.toBe(false);
+        expect(client.getSnapshot().userSettings).toEqual({ notices: false, auto_approve_coordinator_spawns: false });
+    });
+
     it("reads the spawn setting only when it is a boolean, so an older journal leaves it absent", async () => {
         const { client, state } = makeClient({ userSettings: { notices: true } });
         const internal = state as SettingsInternals;

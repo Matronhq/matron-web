@@ -792,8 +792,12 @@ export class MatronJournalClient {
     private briefingGen = 0;
     private settingsGen = 0;
     // PATCH /settings writes run one at a time, in the order chosen, so the journal ends on the
-    // latest pick even when an earlier request is slow.
-    private settingsWrites: Promise<unknown> = Promise.resolve();
+    // latest pick even when an earlier request is slow. Auto-approval is a safety control, so it has
+    // a queue of its own: no other setting can delay turning it off.
+    private readonly settingsWrites: Record<"spawnApproval" | "other", Promise<unknown>> = {
+        spawnApproval: Promise.resolve(),
+        other: Promise.resolve(),
+    };
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -3363,19 +3367,23 @@ export class MatronJournalClient {
                     : "userSettingsError";
         this.patch({ userSettings: { ...previous, ...change }, [errorKey]: undefined });
         let heard = { ...this.settingsHeardGen };
-        const write = this.settingsWrites.then(() => {
+        const spawnApproval = "auto_approve_coordinator_spawns" in change;
+        const queue = spawnApproval ? "spawnApproval" : "other";
+        const write = this.settingsWrites[queue].then(() => {
             heard = { ...this.settingsHeardGen };
             return api.patchSettings(change);
         });
-        this.settingsWrites = write.catch(() => undefined);
+        this.settingsWrites[queue] = write.catch(() => undefined);
         const ours = (key: keyof UserSettings, i: number): boolean => this.settingsKeyGen[key] === picked[i];
         try {
             const settings = parseUserSettings(await write);
             if (this.api === api && settings) {
                 // Confirmed unless the journal has said something newer since this was sent; shown
-                // only for the keys this pick still owns.
+                // only for the keys this pick still owns. The two queues can cross, so an answer
+                // confirms only the keys of its own queue.
                 const confirmed = { ...this.settingsConfirmed } as Partial<UserSettings>;
                 for (const key of Object.keys(settings) as (keyof UserSettings)[]) {
+                    if ((key === "auto_approve_coordinator_spawns") !== spawnApproval) continue;
                     if (this.settingsHeardGen[key] === heard[key]) Object.assign(confirmed, { [key]: settings[key] });
                 }
                 this.settingsConfirmed = confirmed as UserSettings;
