@@ -1166,27 +1166,36 @@ export class MatronJournalClient {
     /**
      * Waits, for at most SIGN_OUT_SAVE_TIMEOUT_MS, until no Coordinator approval switch is still
      * saving. Returns the switches whose newest change turned them off and was not saved by then.
+     * A change made while this waits counts too, on any of the switches, within the same time.
      */
     private async approvalSwitchesLeftOn(): Promise<ApprovalSwitch[]> {
         let timer: number | undefined;
         const timeout = new Promise<undefined>((resolve) => {
             timer = window.setTimeout(() => resolve(undefined), SIGN_OUT_SAVE_TIMEOUT_MS);
         });
-        const leftOn = async (key: ApprovalSwitch): Promise<boolean> => {
-            let save = this.approvalSwitchSaves.get(key);
-            while (save) {
-                const saved = await Promise.race([save.saved, timeout]);
-                if (saved === undefined) return save.off;
-                // A newer change made while this one saved decides instead.
-                const newer = this.approvalSwitchSaves.get(key);
-                if (!newer || newer === save) return save.off && !saved;
-                save = newer;
-            }
-            return false;
-        };
+        const leftOn = new Map<ApprovalSwitch, boolean>();
         try {
-            const unsaved = await Promise.all(APPROVAL_SWITCHES.map(leftOn));
-            return APPROVAL_SWITCHES.filter((_, i) => unsaved[i]);
+            for (;;) {
+                const saving = APPROVAL_SWITCHES.flatMap((key) => {
+                    const save = this.approvalSwitchSaves.get(key);
+                    return save ? [{ key, save }] : [];
+                });
+                if (!saving.length) break;
+                const settled = Promise.all(
+                    saving.map(async ({ key, save }) => {
+                        const saved = await save.saved;
+                        leftOn.set(key, save.off && !saved);
+                    }),
+                );
+                if ((await Promise.race([settled, timeout])) !== undefined) continue;
+                // Out of time: whatever is still on its way decides, as its newest change.
+                for (const key of APPROVAL_SWITCHES) {
+                    const save = this.approvalSwitchSaves.get(key);
+                    if (save) leftOn.set(key, save.off);
+                }
+                break;
+            }
+            return APPROVAL_SWITCHES.filter((key) => leftOn.get(key));
         } finally {
             window.clearTimeout(timer);
         }
@@ -1204,8 +1213,9 @@ export class MatronJournalClient {
      *
      * Turning one on is aborted when the session ends. The desktop build cannot abort, which is
      * what the re-read is for: there the old "on" may be answered once a later session is running,
-     * after that session turned the switch off, so the switch is read again there and then. It is
-     * never read in the old session's last moments, with the token that is being given up.
+     * after that session turned the switch off, so the switch is read again there and then. The
+     * same goes for an old "off" that is answered that late. It is never read in the old session's
+     * last moments, with the token that is being given up.
      */
     private async sendApprovalSwitch<T>(
         api: JournalApi,
@@ -1214,22 +1224,36 @@ export class MatronJournalClient {
         send: (signal?: AbortSignal) => Promise<T>,
         read: ApprovalSwitchRead,
     ): Promise<T | undefined> {
-        if (!on) return send();
-        if (this.sessionGen !== gen) return undefined;
-        const request = new AbortController();
-        this.approvalOnRequests.add(request);
+        if (on && this.sessionGen !== gen) return undefined;
+        const request = on ? new AbortController() : undefined;
+        if (request) this.approvalOnRequests.add(request);
         try {
-            return await send(request.signal);
+            return await send(request?.signal);
         } finally {
-            this.approvalOnRequests.delete(request);
+            if (request) this.approvalOnRequests.delete(request);
             // Only once a later session has begun: not while this one ends, nor while signed out.
-            if (this.api && this.api !== api) this.rereadApprovalSwitch(read);
+            if (this.api && this.api !== api) void this.rereadApprovalSwitch(read);
         }
     }
 
-    private rereadApprovalSwitch(read: ApprovalSwitchRead): void {
-        if (read === "settings") void this.loadSettings();
-        else void this.loadCoordinatorConsent();
+    /**
+     * Reads an approval switch again from the journal. A change to it that is still saving goes
+     * first: a read made meanwhile is dropped as older than that change, and nothing would read
+     * again if the change then failed.
+     */
+    private async rereadApprovalSwitch(read: ApprovalSwitchRead): Promise<void> {
+        const api = this.api;
+        const keys: ApprovalSwitch[] = read === "settings" ? ["spawnApproval"] : ["consent", "transfers"];
+        const saving = (): Promise<boolean>[] =>
+            keys.flatMap((key) => {
+                const save = this.approvalSwitchSaves.get(key);
+                return save ? [save.saved] : [];
+            });
+        do {
+            await Promise.all(saving());
+            if (!api || this.api !== api) return;
+            await (read === "settings" ? this.loadSettings() : this.loadCoordinatorConsent());
+        } while (this.api === api && saving().length);
     }
 
     /** Notes a change to an approval switch that is on its way to the journal. */

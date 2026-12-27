@@ -14,7 +14,7 @@ import { type ApprovalSwitch } from "./types";
 /**
  * Sign out stopped because turning a Coordinator approval switch off was not saved. Signing out
  * now would leave it on, so the user picks: save it again and sign out, or sign out as it is.
- * Closing the prompt keeps them signed in.
+ * Closing the prompt keeps them signed in, until one of the two is under way.
  */
 export function SignOutUnsavedSheet({
     client,
@@ -38,7 +38,10 @@ export function SignOutUnsavedSheet({
             className="mj_DeviceSheet_revoke"
             role="alertdialog"
             describedBy="mj-sign-out-unsaved-body"
-            onClose={() => client.dismissSignOutPrompt()}
+            onClose={() => {
+                // Once a choice is running it can no longer be taken back by closing the prompt.
+                if (!busy) client.dismissSignOutPrompt();
+            }}
         >
             <p id="mj-sign-out-unsaved-body" className="mj_DeviceSheet_warning">
                 {approvalSwitchNames(switches)} may still be on: turning it off was not saved.

@@ -70,4 +70,20 @@ describe("SignOutUnsavedSheet", () => {
         expect(client.dismissSignOutPrompt).toHaveBeenCalledTimes(1);
         expect(client.signOutAnyway).not.toHaveBeenCalled();
     });
+
+    it("Escape does nothing once Try again is under way", async () => {
+        let finish: () => void = () => undefined;
+        client.retrySignOut.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+        await act(async () => button("sign-out-retry").click());
+        await act(async () => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(client.dismissSignOutPrompt).not.toHaveBeenCalled();
+
+        await act(async () => finish());
+        await act(async () => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(client.dismissSignOutPrompt).toHaveBeenCalledTimes(1);
+    });
 });
