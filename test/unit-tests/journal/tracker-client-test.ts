@@ -2031,6 +2031,32 @@ describe("MatronJournalClient notices and user settings", () => {
         expect(client.getSnapshot().userSettings?.auto_approve_coordinator_spawns).toBe(false);
     });
 
+    it("still sends a waiting auto-approval off after sign-out", async () => {
+        const { client, state } = makeClient({
+            userSettings: { notices: true, auto_approve_coordinator_spawns: false },
+        });
+        let answerOn: (value: unknown) => void = () => undefined;
+        const patchSettings = jest
+            .fn()
+            .mockReturnValueOnce(new Promise((resolve) => (answerOn = resolve)))
+            .mockResolvedValueOnce({ notices: true, auto_approve_coordinator_spawns: false });
+        (state as SettingsInternals).api = { patchSettings };
+        const on = client.patchUserSettings({ auto_approve_coordinator_spawns: true });
+        const off = client.patchUserSettings({ auto_approve_coordinator_spawns: false });
+        await flush();
+
+        await client.logout();
+        answerOn({ notices: true, auto_approve_coordinator_spawns: true });
+        await on;
+        await off;
+
+        expect(patchSettings.mock.calls).toEqual([
+            [{ auto_approve_coordinator_spawns: true }],
+            [{ auto_approve_coordinator_spawns: false }],
+        ]);
+        expect(client.getSnapshot().userSettings).toBeUndefined();
+    });
+
     it("reads the spawn setting only when it is a boolean, so an older journal leaves it absent", async () => {
         const { client, state } = makeClient({ userSettings: { notices: true } });
         const internal = state as SettingsInternals;

@@ -3377,8 +3377,9 @@ export class MatronJournalClient {
         const spawnApproval = "auto_approve_coordinator_spawns" in change;
         const queue = spawnApproval ? "spawnApproval" : "other";
         const write = this.settingsWrites[queue].then(() => {
-            // Signed out while this waited its turn: the change belongs to the old session.
-            if (this.api !== api) throw new Error("Signed out");
+            // Signed out while this waited its turn: the change belongs to the old session. Turning
+            // auto-approval off still goes out, or an earlier "on" would stay in force.
+            if (this.api !== api && change.auto_approve_coordinator_spawns !== false) throw new Error("Signed out");
             heard = { ...this.settingsHeardGen };
             return api.patchSettings(change);
         });
