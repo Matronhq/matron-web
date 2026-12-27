@@ -802,6 +802,9 @@ export class MatronJournalClient {
     // The newest change to each Coordinator approval switch while it is still saving, for Sign out
     // to wait on.
     private approvalSwitchSaves = new Map<ApprovalSwitch, { off: boolean; saved: Promise<boolean> }>();
+    // One per request that turns an approval switch on, until it is answered. The end of the
+    // session aborts them: an "on" still on its way must not land after the next session's "off".
+    private approvalOnRequests = new Set<AbortController>();
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1189,6 +1192,28 @@ export class MatronJournalClient {
         }
     }
 
+    /**
+     * Sends a change to an approval switch, unless the session it was made in has ended while it
+     * waited its turn (undefined then). `logout` only clears `this.api` after the local database is
+     * wiped, so the session counter is what says the session is over. Turning a switch off still
+     * goes out: an earlier "on" would otherwise stay in force. Turning one on can be aborted.
+     */
+    private async sendApprovalSwitch<T>(
+        gen: number,
+        on: boolean,
+        send: (signal?: AbortSignal) => Promise<T>,
+    ): Promise<T | undefined> {
+        if (!on) return send();
+        if (this.sessionGen !== gen) return undefined;
+        const request = new AbortController();
+        this.approvalOnRequests.add(request);
+        try {
+            return await send(request.signal);
+        } finally {
+            this.approvalOnRequests.delete(request);
+        }
+    }
+
     /** Notes a change to an approval switch that is on its way to the journal. */
     private trackApprovalSwitchSave(key: ApprovalSwitch, off: boolean, saved: Promise<boolean>): void {
         const save = { off, saved };
@@ -1200,6 +1225,8 @@ export class MatronJournalClient {
 
     public async logout(message?: string): Promise<void> {
         this.sessionGen += 1;
+        for (const request of this.approvalOnRequests) request.abort();
+        this.approvalOnRequests.clear();
         for (const controller of this.inFlightUploads.values()) controller.abort();
         this.inFlightUploads.clear();
         this.uploadConvos.clear();
@@ -3460,12 +3487,24 @@ export class MatronJournalClient {
         let heard = { ...this.settingsHeardGen };
         const spawnApproval = "auto_approve_coordinator_spawns" in change;
         const queue = spawnApproval ? "spawnApproval" : "other";
-        const write = this.settingsWrites[queue].then(() => {
-            // Signed out while this waited its turn: the change belongs to the old session. Turning
-            // auto-approval off still goes out, or an earlier "on" would stay in force.
-            if (this.api !== api && change.auto_approve_coordinator_spawns !== false) throw new Error("Signed out");
-            heard = { ...this.settingsHeardGen };
-            return api.patchSettings(change);
+        const gen = this.sessionGen;
+        const write = this.settingsWrites[queue].then(async () => {
+            if (!spawnApproval) {
+                // Signed out while this waited its turn: the change belongs to the old session.
+                if (this.sessionGen !== gen) throw new Error("Signed out");
+                heard = { ...this.settingsHeardGen };
+                return api.patchSettings(change);
+            }
+            const answer = await this.sendApprovalSwitch(
+                gen,
+                change.auto_approve_coordinator_spawns === true,
+                (signal) => {
+                    heard = { ...this.settingsHeardGen };
+                    return signal ? api.patchSettings(change, signal) : api.patchSettings(change);
+                },
+            );
+            if (answer === undefined) throw new Error("Signed out");
+            return answer;
         });
         this.settingsWrites[queue] = write.catch(() => undefined);
         if (spawnApproval) {
@@ -3922,10 +3961,14 @@ export class MatronJournalClient {
         this.patch({ coordinatorConsent: { enabled, error: undefined } });
         this.coordinatorConsentPending += 1;
         let saved = false;
+        const gen = this.sessionGen;
         const write = this.coordinatorConsentWrite.then(async () => {
             try {
-                if (this.api !== api) return;
-                const stored = parseCoordinatorConsent(await api.putCoordinatorConsent(enabled)) ?? enabled;
+                const answer = await this.sendApprovalSwitch(gen, enabled, (signal) =>
+                    signal ? api.putCoordinatorConsent(enabled, signal) : api.putCoordinatorConsent(enabled),
+                );
+                if (answer === undefined) return;
+                const stored = parseCoordinatorConsent(answer) ?? enabled;
                 saved = true;
                 if (this.api !== api) return;
                 this.coordinatorConsentConfirmed = stored;
@@ -3969,11 +4012,16 @@ export class MatronJournalClient {
         this.patch({ coordinatorTransferConsent: { enabled, error: undefined } });
         this.coordinatorTransferPending += 1;
         let saved = false;
+        const gen = this.sessionGen;
         const write = this.coordinatorTransferWrite.then(async () => {
             try {
-                if (this.api !== api) return;
-                const stored =
-                    parseCoordinatorTransferConsent(await api.putCoordinatorTransferConsent(enabled)) ?? enabled;
+                const answer = await this.sendApprovalSwitch(gen, enabled, (signal) =>
+                    signal
+                        ? api.putCoordinatorTransferConsent(enabled, signal)
+                        : api.putCoordinatorTransferConsent(enabled),
+                );
+                if (answer === undefined) return;
+                const stored = parseCoordinatorTransferConsent(answer) ?? enabled;
                 saved = true;
                 if (this.api !== api) return;
                 this.coordinatorTransferConfirmed = stored;

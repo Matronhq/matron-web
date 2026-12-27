@@ -1935,7 +1935,7 @@ describe("MatronJournalClient notices and user settings", () => {
 
         await expect(client.patchUserSettings({ auto_approve_coordinator_spawns: true })).resolves.toBe(true);
 
-        expect(patchSettings).toHaveBeenCalledWith({ auto_approve_coordinator_spawns: true });
+        expect(patchSettings).toHaveBeenCalledWith({ auto_approve_coordinator_spawns: true }, expect.any(AbortSignal));
         expect(client.getSnapshot().userSettings).toEqual({
             notices: true,
             auto_archive_days: 30,
@@ -2051,7 +2051,7 @@ describe("MatronJournalClient notices and user settings", () => {
         await off;
 
         expect(patchSettings.mock.calls).toEqual([
-            [{ auto_approve_coordinator_spawns: true }],
+            [{ auto_approve_coordinator_spawns: true }, expect.any(AbortSignal)],
             [{ auto_approve_coordinator_spawns: false }],
         ]);
         expect(client.getSnapshot().userSettings).toBeUndefined();

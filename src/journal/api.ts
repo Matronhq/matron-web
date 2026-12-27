@@ -1113,8 +1113,8 @@ export class JournalApi {
     }
 
     /** PUT /coordinator {consent} — the Coordinator consent-approval switch. Unvalidated `{convo_id, consent}`. */
-    public async putCoordinatorConsent(consent: boolean): Promise<unknown> {
-        return this.json<unknown>("/coordinator", { method: "PUT", body: { consent } });
+    public async putCoordinatorConsent(consent: boolean, signal?: AbortSignal): Promise<unknown> {
+        return this.json<unknown>("/coordinator", { method: "PUT", body: { consent }, signal });
     }
 
     /**
@@ -1122,8 +1122,12 @@ export class JournalApi {
      * A separate request from `consent`: the journal refuses a PUT that changes two things at once
      * when the account has an approval key. Unvalidated `{convo_id, consent, transfer_consent}`.
      */
-    public async putCoordinatorTransferConsent(transferConsent: boolean): Promise<unknown> {
-        return this.json<unknown>("/coordinator", { method: "PUT", body: { transfer_consent: transferConsent } });
+    public async putCoordinatorTransferConsent(transferConsent: boolean, signal?: AbortSignal): Promise<unknown> {
+        return this.json<unknown>("/coordinator", {
+            method: "PUT",
+            body: { transfer_consent: transferConsent },
+            signal,
+        });
     }
 
     /**
@@ -1328,10 +1332,14 @@ export class JournalApi {
     }
 
     /** PATCH /settings — change any subset; the whole settings object comes back. */
-    public patchSettings(body: Partial<UserSettings>): Promise<Partial<Record<keyof UserSettings, unknown>>> {
+    public patchSettings(
+        body: Partial<UserSettings>,
+        signal?: AbortSignal,
+    ): Promise<Partial<Record<keyof UserSettings, unknown>>> {
         return this.json("/settings", {
             method: "PATCH",
             body,
+            signal,
         });
     }
 

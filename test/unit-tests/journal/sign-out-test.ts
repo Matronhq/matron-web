@@ -165,7 +165,7 @@ describe("Sign out", () => {
             await settle();
             answers[0].resolve({ notices: true, ...ON });
             await settle();
-            expect(calls.mock.calls).toEqual([[ON], [OFF]]);
+            expect(calls.mock.calls).toEqual([[ON, expect.any(AbortSignal)], [OFF]]);
             expect(revoke).not.toHaveBeenCalled();
 
             answers[1].resolve({ notices: true, ...OFF });
@@ -195,7 +195,7 @@ describe("Sign out", () => {
             await settle();
             answers[0].resolve({});
             await settle();
-            expect(calls.mock.calls).toEqual([[true], [false]]);
+            expect(calls.mock.calls).toEqual([[true, expect.any(AbortSignal)], [false]]);
             expect(revoke).not.toHaveBeenCalled();
 
             answers[1].resolve(stored);
@@ -329,6 +329,95 @@ describe("Sign out", () => {
             expect(client.getSnapshot().connectionError).toBe(
                 "Coordinator approval of chats and spawns and Auto-approval may still be on. Sign in and check Settings.",
             );
+        });
+
+        // The three switches, each as "send this value" and the request it makes.
+        const SWITCHES = [
+            [
+                "auto-approval",
+                "patchSettings",
+                (client: MatronJournalClient, on: boolean) => void client.patchUserSettings(on ? ON : OFF),
+                (on: boolean) => (on ? ON : OFF),
+            ],
+            [
+                "consent",
+                "putCoordinatorConsent",
+                (client: MatronJournalClient, on: boolean) => void client.setCoordinatorConsent(on),
+                (on: boolean) => on,
+            ],
+            [
+                "transfers",
+                "putCoordinatorTransferConsent",
+                (client: MatronJournalClient, on: boolean) => void client.setCoordinatorTransferConsent(on),
+                (on: boolean) => on,
+            ],
+        ] as const;
+
+        // The local database is wiped before the session's API is dropped: hold the wipe open.
+        function heldWipe(client: MatronJournalClient): () => void {
+            let finish: () => void = () => undefined;
+            const database = (client as unknown as { database: { reset: jest.Mock } }).database;
+            database.reset = jest.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+            return () => finish();
+        }
+
+        it.each(SWITCHES)(
+            "calls off an %s on that is still on its way when the session ends",
+            async (_name, method, send, body) => {
+                const client = await signedInWithSwitches(false);
+                const { calls } = held(method);
+
+                send(client, true);
+                await settle();
+                const signal = calls.mock.calls[0][1] as AbortSignal;
+                expect(calls.mock.calls).toEqual([[body(true), expect.any(AbortSignal)]]);
+                expect(signal.aborted).toBe(false);
+
+                await client.logout();
+
+                expect(signal.aborted).toBe(true);
+            },
+        );
+
+        it.each(SWITCHES)(
+            "does not send a waiting %s on once sign-out has begun, even before the session is gone",
+            async (_name, method, send, body) => {
+                const client = await signedInWithSwitches(true);
+                const { calls, answers } = held(method);
+                const finishWipe = heldWipe(client);
+
+                send(client, false);
+                send(client, true);
+                await settle();
+                const out = client.logout();
+                await settle();
+                answers[0].resolve({});
+                await settle();
+
+                expect(calls.mock.calls).toEqual([[body(false)]]);
+                finishWipe();
+                await out;
+                await settle();
+                expect(calls.mock.calls).toEqual([[body(false)]]);
+            },
+        );
+
+        it.each(SWITCHES)("still sends a waiting %s off once sign-out has begun", async (_name, method, send, body) => {
+            const client = await signedInWithSwitches(false);
+            const { calls, answers } = held(method);
+            const finishWipe = heldWipe(client);
+
+            send(client, true);
+            send(client, false);
+            await settle();
+            const out = client.logout();
+            await settle();
+            answers[0].resolve({});
+            finishWipe();
+            await out;
+            await settle();
+
+            expect(calls.mock.calls).toEqual([[body(true), expect.any(AbortSignal)], [body(false)]]);
         });
 
         it("signs out without asking when it was turning auto-approval on that failed", async () => {
