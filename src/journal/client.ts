@@ -5084,6 +5084,21 @@ export class MatronJournalClient {
         }
     }
 
+    /**
+     * The item or mission that is open is read again on every (re)connect. Its changes while this
+     * tab was offline otherwise reach it only when the replay gets to their markers, and after a
+     * snapshot resync, which replays nothing, not at all. Nothing is read for a detail that has
+     * not loaded yet: the pane's own load is already on its way.
+     */
+    #reloadOpenTrackerDetail(): void {
+        const view = this.state.trackerView;
+        if (!view?.open) return;
+        const item = this.state.trackerItem?.item.num;
+        if (item != null && this.isSelectedTrackerItem(item)) void this.loadItem(item);
+        const mission = view.selectedMissionId;
+        if (mission != null && this.state.trackerMission?.mission?.num === mission) void this.loadMission(mission);
+    }
+
     public async loadItem(id: number | string): Promise<void> {
         const api = this.api;
         if (!api) return;
@@ -6679,6 +6694,7 @@ export class MatronJournalClient {
         // The For you badge counts open items awaiting the user, so the inbox loads on every
         // (re)connect, not only when the tracker opens: markers missed while offline never replay.
         void this.loadInbox();
+        this.#reloadOpenTrackerDetail();
         this.#scheduleInboxContext();
         if (this.state.trackerView?.open && this.state.trackerView.view === "inbox") {
             const missionRead = this.loadMissions();
