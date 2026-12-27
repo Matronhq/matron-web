@@ -1,0 +1,68 @@
+/*
+Copyright 2026 Matron Contributors.
+
+SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
+Please see LICENSE files in the repository root for full details.
+*/
+
+import React, { useState } from "react";
+
+import { approvalSwitchNames, type MatronJournalClient } from "./client";
+import { DeviceSheet, useMounted } from "./device-sheet";
+import { type ApprovalSwitch } from "./types";
+
+/**
+ * Sign out stopped because turning a Coordinator approval switch off was not saved. Signing out
+ * now would leave it on, so the user picks: save it again and sign out, or sign out as it is.
+ * Closing the prompt keeps them signed in.
+ */
+export function SignOutUnsavedSheet({
+    client,
+    switches,
+}: {
+    client: MatronJournalClient;
+    switches: ApprovalSwitch[];
+}): React.ReactElement {
+    const [busy, setBusy] = useState(false);
+    const mounted = useMounted();
+    const run = async (action: () => Promise<void>): Promise<void> => {
+        setBusy(true);
+        await action();
+        if (mounted.current) setBusy(false);
+    };
+
+    return (
+        <DeviceSheet
+            id="mj-sign-out-unsaved-title"
+            title="Not signed out yet"
+            className="mj_DeviceSheet_revoke"
+            role="alertdialog"
+            describedBy="mj-sign-out-unsaved-body"
+            onClose={() => client.dismissSignOutPrompt()}
+        >
+            <p id="mj-sign-out-unsaved-body" className="mj_DeviceSheet_warning">
+                {approvalSwitchNames(switches)} may still be on: turning it off was not saved.
+            </p>
+            <div className="mj_UploadConfirm_actions">
+                <button
+                    type="button"
+                    data-action="sign-out-anyway"
+                    disabled={busy}
+                    onClick={() => void run(() => client.signOutAnyway())}
+                >
+                    Sign out anyway
+                </button>
+                <button
+                    type="button"
+                    className="mj_UploadConfirm_send"
+                    data-action="sign-out-retry"
+                    data-autofocus
+                    disabled={busy}
+                    onClick={() => void run(() => client.retrySignOut())}
+                >
+                    Try again
+                </button>
+            </div>
+        </DeviceSheet>
+    );
+}

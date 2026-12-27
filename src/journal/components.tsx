@@ -96,6 +96,7 @@ import {
     PinDialog,
     RoutinesSheet,
     SettingsSheet,
+    SignOutUnsavedSheet,
     TrackerPane,
     TwoFactorSignIn,
     ForgotPasswordForm,
@@ -2436,6 +2437,7 @@ function ConversationListView({
                     onClose={closeSettings}
                 />
             )}
+            {state.signOutUnsaved && <SignOutUnsavedSheet client={client} switches={state.signOutUnsaved} />}
             {newSessionOpen && <NewSessionSheet client={client} onClose={() => setNewSessionOpen(false)} />}
             {coordinatorSheet?.kind === "chooser" && (
                 <CoordinatorChooserSheet

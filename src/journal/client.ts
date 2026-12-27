@@ -174,6 +174,7 @@ import {
     type JournalUser,
     type AccountEmail,
     utf8Length,
+    type ApprovalSwitch,
 } from "./types";
 
 /**
@@ -536,11 +537,9 @@ function blankState(): ClientState {
 
 // How long Sign out waits for the journal to revoke this device before signing out locally anyway.
 const SIGN_OUT_REVOKE_TIMEOUT_MS = 3000;
-// How long Sign out waits for a change to Coordinator auto-approval that is still saving.
+// How long Sign out waits for a Coordinator approval switch that is still saving.
 const SIGN_OUT_SAVE_TIMEOUT_MS = 3000;
-// Shown on the sign-in page when Sign out could not wait long enough for auto-approval to go off.
-const SIGN_OUT_UNSAVED_OFF =
-    "You are signed out, but turning Coordinator auto-approval off was not saved. It may still be on: sign in and check Settings.";
+const APPROVAL_SWITCHES: readonly ApprovalSwitch[] = ["consent", "transfers", "spawnApproval"];
 
 function storedSession(): Session | undefined {
     try {
@@ -800,8 +799,9 @@ export class MatronJournalClient {
     // latest pick even when an earlier request is slow. Auto-approval is a safety control, so it has
     // a queue of its own: no other setting can delay turning it off.
     private settingsWrites = emptySettingsWrites();
-    // The newest change to auto-approval while it is still saving, for Sign out to wait on.
-    private spawnApprovalSave: { off: boolean; saved: Promise<boolean> } | undefined;
+    // The newest change to each Coordinator approval switch while it is still saving, for Sign out
+    // to wait on.
+    private approvalSwitchSaves = new Map<ApprovalSwitch, { off: boolean; saved: Promise<boolean> }>();
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1112,44 +1112,90 @@ export class MatronJournalClient {
      * and not just in this browser (revoking your own device is the journal's logout). That call
      * is best effort: offline, or a slow journal, must not keep the user signed in.
      *
-     * A change to Coordinator auto-approval that is still saving goes first: once the token is
-     * revoked the journal refuses it, and a switch the user turned off would stay on. The wait is
-     * bounded like the revoke, and the sign-in page says so when the "off" did not get saved.
+     * A Coordinator approval switch that is still saving goes first: once the token is revoked
+     * the journal refuses the change, and a switch the user turned off would stay on. The wait is
+     * bounded like the revoke. If turning one off was not saved in that time the user stays signed
+     * in and `signOutUnsaved` names the switches, for a prompt that offers `retrySignOut` and
+     * `signOutAnyway`.
      */
     public async signOut(): Promise<void> {
-        const unsavedOff = await this.spawnApprovalOffUnsaved();
+        const api = this.api;
+        const unsaved = await this.approvalSwitchesLeftOn();
+        if (this.api !== api) return;
+        // The prompt, if it is already up for a retry, stays up until the answer is known.
+        if (unsaved.length) this.patch({ signOutUnsaved: unsaved });
+        else await this.endSession();
+    }
+
+    /** The prompt's "Try again": turn the unsaved switches off again, then sign out as before. */
+    public async retrySignOut(): Promise<void> {
+        for (const key of this.state.signOutUnsaved ?? []) {
+            // One that is still saving is only waited for again.
+            if (this.approvalSwitchSaves.has(key)) continue;
+            if (key === "consent") void this.setCoordinatorConsent(false);
+            else if (key === "transfers") void this.setCoordinatorTransferConsent(false);
+            else void this.patchUserSettings({ auto_approve_coordinator_spawns: false });
+        }
+        await this.signOut();
+    }
+
+    /** The prompt closed without a choice: the user stays signed in. */
+    public dismissSignOutPrompt(): void {
+        if (this.state.signOutUnsaved) this.patch({ signOutUnsaved: undefined });
+    }
+
+    /** The prompt's "Sign out anyway": the sign-in page then says what may still be on. */
+    public async signOutAnyway(): Promise<void> {
+        const unsaved = this.state.signOutUnsaved;
+        await this.endSession(unsaved?.length ? signOutUnsavedWarning(unsaved) : undefined);
+    }
+
+    private async endSession(message?: string): Promise<void> {
         const api = this.api;
         const deviceId = this.state.session?.deviceId;
         if (api && deviceId !== undefined) {
             const revoke = api.revokeDevice(deviceId).catch(() => undefined);
             await Promise.race([revoke, new Promise((resolve) => setTimeout(resolve, SIGN_OUT_REVOKE_TIMEOUT_MS))]);
         }
-        await this.logout(unsavedOff ? SIGN_OUT_UNSAVED_OFF : undefined);
+        await this.logout(message);
     }
 
     /**
-     * Waits, for at most SIGN_OUT_SAVE_TIMEOUT_MS, until no change to Coordinator auto-approval is
-     * still saving. True when the newest one turned it off and was not saved in that time.
+     * Waits, for at most SIGN_OUT_SAVE_TIMEOUT_MS, until no Coordinator approval switch is still
+     * saving. Returns the switches whose newest change turned them off and was not saved by then.
      */
-    private async spawnApprovalOffUnsaved(): Promise<boolean> {
+    private async approvalSwitchesLeftOn(): Promise<ApprovalSwitch[]> {
         let timer: number | undefined;
         const timeout = new Promise<undefined>((resolve) => {
             timer = window.setTimeout(() => resolve(undefined), SIGN_OUT_SAVE_TIMEOUT_MS);
         });
-        try {
-            let save = this.spawnApprovalSave;
+        const leftOn = async (key: ApprovalSwitch): Promise<boolean> => {
+            let save = this.approvalSwitchSaves.get(key);
             while (save) {
                 const saved = await Promise.race([save.saved, timeout]);
                 if (saved === undefined) return save.off;
                 // A newer change made while this one saved decides instead.
-                const newer = this.spawnApprovalSave;
+                const newer = this.approvalSwitchSaves.get(key);
                 if (!newer || newer === save) return save.off && !saved;
                 save = newer;
             }
             return false;
+        };
+        try {
+            const unsaved = await Promise.all(APPROVAL_SWITCHES.map(leftOn));
+            return APPROVAL_SWITCHES.filter((_, i) => unsaved[i]);
         } finally {
             window.clearTimeout(timer);
         }
+    }
+
+    /** Notes a change to an approval switch that is on its way to the journal. */
+    private trackApprovalSwitchSave(key: ApprovalSwitch, off: boolean, saved: Promise<boolean>): void {
+        const save = { off, saved };
+        this.approvalSwitchSaves.set(key, save);
+        void saved.then(() => {
+            if (this.approvalSwitchSaves.get(key) === save) this.approvalSwitchSaves.delete(key);
+        });
     }
 
     public async logout(message?: string): Promise<void> {
@@ -1187,7 +1233,7 @@ export class MatronJournalClient {
         this.coordinatorConsentWrite = Promise.resolve();
         this.coordinatorTransferWrite = Promise.resolve();
         this.settingsWrites = emptySettingsWrites();
-        this.spawnApprovalSave = undefined;
+        this.approvalSwitchSaves.clear();
         this.coordinatorConsentPending = 0;
         this.coordinatorTransferPending = 0;
         resetSessionStops();
@@ -3423,17 +3469,14 @@ export class MatronJournalClient {
         });
         this.settingsWrites[queue] = write.catch(() => undefined);
         if (spawnApproval) {
-            const save = {
-                off: change.auto_approve_coordinator_spawns === false,
-                saved: write.then(
+            this.trackApprovalSwitchSave(
+                "spawnApproval",
+                change.auto_approve_coordinator_spawns === false,
+                write.then(
                     () => true,
                     () => false,
                 ),
-            };
-            this.spawnApprovalSave = save;
-            void save.saved.then(() => {
-                if (this.spawnApprovalSave === save) this.spawnApprovalSave = undefined;
-            });
+            );
         }
         const ours = (key: keyof UserSettings, i: number): boolean => this.settingsKeyGen[key] === picked[i];
         try {
@@ -3878,10 +3921,12 @@ export class MatronJournalClient {
         const epoch = ++this.coordinatorConsentEpoch;
         this.patch({ coordinatorConsent: { enabled, error: undefined } });
         this.coordinatorConsentPending += 1;
+        let saved = false;
         const write = this.coordinatorConsentWrite.then(async () => {
             try {
                 if (this.api !== api) return;
                 const stored = parseCoordinatorConsent(await api.putCoordinatorConsent(enabled)) ?? enabled;
+                saved = true;
                 if (this.api !== api) return;
                 this.coordinatorConsentConfirmed = stored;
                 if (this.coordinatorConsentEpoch === epoch) this.patch({ coordinatorConsent: { enabled: stored } });
@@ -3904,6 +3949,11 @@ export class MatronJournalClient {
             }
         });
         this.coordinatorConsentWrite = write;
+        this.trackApprovalSwitchSave(
+            "consent",
+            !enabled,
+            write.then(() => saved),
+        );
         return write;
     }
 
@@ -3918,11 +3968,13 @@ export class MatronJournalClient {
         const epoch = ++this.coordinatorTransferEpoch;
         this.patch({ coordinatorTransferConsent: { enabled, error: undefined } });
         this.coordinatorTransferPending += 1;
+        let saved = false;
         const write = this.coordinatorTransferWrite.then(async () => {
             try {
                 if (this.api !== api) return;
                 const stored =
                     parseCoordinatorTransferConsent(await api.putCoordinatorTransferConsent(enabled)) ?? enabled;
+                saved = true;
                 if (this.api !== api) return;
                 this.coordinatorTransferConfirmed = stored;
                 if (this.coordinatorTransferEpoch === epoch) {
@@ -3946,6 +3998,11 @@ export class MatronJournalClient {
             }
         });
         this.coordinatorTransferWrite = write;
+        this.trackApprovalSwitchSave(
+            "transfers",
+            !enabled,
+            write.then(() => saved),
+        );
         return write;
     }
 
@@ -7712,6 +7769,23 @@ const zeroSettingGens = (): Record<keyof UserSettings, number> => ({
     auto_approve_coordinator_spawns: 0,
     time_zone: 0,
 });
+
+const APPROVAL_SWITCH_NAMES: Record<ApprovalSwitch, string> = {
+    consent: "Coordinator approval of chats and spawns",
+    transfers: "Coordinator approval of file transfers",
+    spawnApproval: "Auto-approval",
+};
+
+/** The switches by name, as the subject of a sentence: "Auto-approval", "A and B", "A, B and C". */
+export function approvalSwitchNames(switches: readonly ApprovalSwitch[]): string {
+    const names = switches.map((key) => APPROVAL_SWITCH_NAMES[key]);
+    const last = names.pop() ?? "";
+    return names.length ? `${names.join(", ")} and ${last}` : last;
+}
+
+/** Shown on the sign-in page after "Sign out anyway". */
+const signOutUnsavedWarning = (switches: readonly ApprovalSwitch[]): string =>
+    `${approvalSwitchNames(switches)} may still be on. Sign in and check Settings.`;
 
 /** The PATCH /settings queues with nothing waiting. */
 const emptySettingsWrites = (): Record<"spawnApproval" | "other", Promise<unknown>> => ({

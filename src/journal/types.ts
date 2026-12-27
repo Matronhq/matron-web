@@ -887,6 +887,8 @@ export interface ClientState {
     autoArchiveError?: string;
     /** The last failed save of the Coordinator spawn auto-approval setting. */
     spawnApprovalError?: string;
+    /** Sign out stopped: turning these Coordinator approval switches off was not saved. */
+    signOutUnsaved?: ApprovalSwitch[];
     /** The last failed save of the home time zone. */
     timeZoneError?: string;
     /** Settings → Coordinator: whether the Coordinator may answer chat and spawn asks (`consent`
@@ -2054,3 +2056,6 @@ export function enforceToolLogTtl(event: JournalEvent, now = Date.now()): Journa
     delete payload.snippet;
     return { ...event, payload };
 }
+
+/** A Coordinator approval switch in Settings: Sign out waits for one that is still saving. */
+export type ApprovalSwitch = "consent" | "transfers" | "spawnApproval";

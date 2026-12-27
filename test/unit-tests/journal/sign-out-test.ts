@@ -91,43 +91,52 @@ describe("Sign out", () => {
         expect(client.getSnapshot().phase).toBe("signed-out");
     });
 
-    // Sign out revokes this device's token on the journal. A change to Coordinator auto-approval
-    // that has not been saved by then would be refused, so the switch would stay as it was.
-    describe("with a Coordinator auto-approval change still saving", () => {
+    // Sign out revokes this device's token on the journal. A change to a Coordinator approval
+    // switch that has not been saved by then would be refused, so the switch would stay as it was.
+    describe("with a Coordinator approval switch still saving", () => {
         const OFF = { auto_approve_coordinator_spawns: false };
         const ON = { auto_approve_coordinator_spawns: true };
-        const UNSAVED = /auto-approval off was not saved/;
+        type Answer = { resolve(value: unknown): void; reject(error: Error): void };
 
-        async function signedInWithAutoApproval(on: boolean): Promise<MatronJournalClient> {
+        async function signedInWithSwitches(on: boolean): Promise<MatronJournalClient> {
             const client = await signedIn();
             jest.spyOn(JournalApi.prototype, "settings").mockResolvedValue({
                 notices: true,
                 auto_approve_coordinator_spawns: on,
             });
+            jest.spyOn(JournalApi.prototype, "coordinator").mockResolvedValue({
+                convo_id: null,
+                consent: on,
+                transfer_consent: on,
+            } as never);
             await client.loadSettings();
+            await client.loadCoordinatorConsent();
             return client;
         }
 
-        // Each PATCH /settings waits here until the test answers it.
-        function heldSaves(): {
-            patch: jest.SpyInstance;
-            answers: { resolve(v: unknown): void; reject(e: Error): void }[];
+        // Each call waits here until the test answers it.
+        function held(method: "patchSettings" | "putCoordinatorConsent" | "putCoordinatorTransferConsent"): {
+            calls: jest.SpyInstance;
+            answers: Answer[];
         } {
-            const answers: { resolve(v: unknown): void; reject(e: Error): void }[] = [];
-            const patch = jest
-                .spyOn(JournalApi.prototype, "patchSettings")
+            const answers: Answer[] = [];
+            const calls = jest
+                .spyOn(JournalApi.prototype, method)
                 .mockImplementation(() => new Promise((resolve, reject) => answers.push({ resolve, reject })) as never);
-            return { patch, answers };
+            return { calls, answers };
         }
+
+        const revoked = (): jest.SpyInstance =>
+            jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
 
         const settle = async (): Promise<void> => {
             for (let i = 0; i < 20; i += 1) await Promise.resolve();
         };
 
-        it("saves the off before it revokes this device", async () => {
-            const client = await signedInWithAutoApproval(true);
-            const { patch, answers } = heldSaves();
-            const revoke = jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+        it("saves an auto-approval off before it revokes this device", async () => {
+            const client = await signedInWithSwitches(true);
+            const { calls, answers } = held("patchSettings");
+            const revoke = revoked();
 
             const off = client.patchUserSettings(OFF);
             const done = client.signOut();
@@ -139,16 +148,16 @@ describe("Sign out", () => {
             await done;
 
             await expect(off).resolves.toBe(true);
-            expect(patch.mock.calls).toEqual([[OFF]]);
+            expect(calls.mock.calls).toEqual([[OFF]]);
             expect(revoke).toHaveBeenCalledWith(7);
             expect(client.getSnapshot().phase).toBe("signed-out");
             expect(client.getSnapshot().connectionError).toBeUndefined();
         });
 
         it("sends an off that is waiting behind an earlier save before it revokes this device", async () => {
-            const client = await signedInWithAutoApproval(false);
-            const { patch, answers } = heldSaves();
-            const revoke = jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+            const client = await signedInWithSwitches(false);
+            const { calls, answers } = held("patchSettings");
+            const revoke = revoked();
 
             void client.patchUserSettings(ON);
             const off = client.patchUserSettings(OFF);
@@ -156,22 +165,70 @@ describe("Sign out", () => {
             await settle();
             answers[0].resolve({ notices: true, ...ON });
             await settle();
-            expect(patch.mock.calls).toEqual([[ON], [OFF]]);
+            expect(calls.mock.calls).toEqual([[ON], [OFF]]);
             expect(revoke).not.toHaveBeenCalled();
 
             answers[1].resolve({ notices: true, ...OFF });
             await done;
 
             await expect(off).resolves.toBe(true);
-            expect(patch.mock.invocationCallOrder[1]).toBeLessThan(revoke.mock.invocationCallOrder[0]);
+            expect(calls.mock.invocationCallOrder[1]).toBeLessThan(revoke.mock.invocationCallOrder[0]);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+        });
+
+        it.each([
+            ["consent", "putCoordinatorConsent", "setCoordinatorConsent", { consent: false }],
+            [
+                "transfers",
+                "putCoordinatorTransferConsent",
+                "setCoordinatorTransferConsent",
+                { transfer_consent: false },
+            ],
+        ] as const)("sends a waiting %s off before it revokes this device", async (_key, put, set, stored) => {
+            const client = await signedInWithSwitches(false);
+            const { calls, answers } = held(put);
+            const revoke = revoked();
+
+            void client[set](true);
+            void client[set](false);
+            const done = client.signOut();
+            await settle();
+            answers[0].resolve({});
+            await settle();
+            expect(calls.mock.calls).toEqual([[true], [false]]);
+            expect(revoke).not.toHaveBeenCalled();
+
+            answers[1].resolve(stored);
+            await done;
+
+            expect(calls.mock.invocationCallOrder[1]).toBeLessThan(revoke.mock.invocationCallOrder[0]);
             expect(client.getSnapshot().phase).toBe("signed-out");
             expect(client.getSnapshot().connectionError).toBeUndefined();
         });
 
-        it("signs out and says so when the off could not be saved", async () => {
-            const client = await signedInWithAutoApproval(true);
-            const { answers } = heldSaves();
-            const revoke = jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+        it.each([
+            ["consent", "putCoordinatorConsent", "setCoordinatorConsent"],
+            ["transfers", "putCoordinatorTransferConsent", "setCoordinatorTransferConsent"],
+        ] as const)("stays signed in when a %s off could not be saved", async (key, put, set) => {
+            const client = await signedInWithSwitches(true);
+            const { answers } = held(put);
+            const revoke = revoked();
+
+            void client[set](false);
+            const done = client.signOut();
+            await settle();
+            answers[0].reject(new JournalApiError("offline", 0));
+            await done;
+
+            expect(revoke).not.toHaveBeenCalled();
+            expect(client.getSnapshot().phase).toBe("signed-in");
+            expect(client.getSnapshot().signOutUnsaved).toEqual([key]);
+        });
+
+        it("stays signed in and names the switch when the auto-approval off could not be saved", async () => {
+            const client = await signedInWithSwitches(true);
+            const { answers } = held("patchSettings");
+            const revoke = revoked();
 
             void client.patchUserSettings(OFF);
             const done = client.signOut();
@@ -179,33 +236,105 @@ describe("Sign out", () => {
             answers[0].reject(new JournalApiError("offline", 0));
             await done;
 
-            expect(revoke).toHaveBeenCalledWith(7);
-            expect(client.getSnapshot().phase).toBe("signed-out");
-            expect(client.getSnapshot().connectionError).toMatch(UNSAVED);
+            expect(revoke).not.toHaveBeenCalled();
+            expect(client.getSnapshot().phase).toBe("signed-in");
+            expect(client.getSnapshot().signOutUnsaved).toEqual(["spawnApproval"]);
+
+            client.dismissSignOutPrompt();
+            expect(client.getSnapshot().signOutUnsaved).toBeUndefined();
+            expect(client.getSnapshot().phase).toBe("signed-in");
         });
 
-        it("waits only so long for the off, then signs out and says it was not saved", async () => {
-            const client = await signedInWithAutoApproval(true);
-            heldSaves();
-            const revoke = jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+        it("waits only so long for the off, then stops and asks", async () => {
+            const client = await signedInWithSwitches(true);
+            held("patchSettings");
+            const revoke = revoked();
             jest.useFakeTimers();
 
             void client.patchUserSettings(OFF);
             const done = client.signOut();
             await jest.advanceTimersByTimeAsync(2999);
-            expect(revoke).not.toHaveBeenCalled();
+            expect(client.getSnapshot().signOutUnsaved).toBeUndefined();
             await jest.advanceTimersByTimeAsync(1);
+            await done;
+
+            expect(revoke).not.toHaveBeenCalled();
+            expect(client.getSnapshot().phase).toBe("signed-in");
+            expect(client.getSnapshot().signOutUnsaved).toEqual(["spawnApproval"]);
+        });
+
+        it("Try again sends the off again and signs out once it is saved", async () => {
+            const client = await signedInWithSwitches(true);
+            const { calls, answers } = held("patchSettings");
+            const revoke = revoked();
+            void client.patchUserSettings(OFF);
+            const stopped = client.signOut();
+            await settle();
+            answers[0].reject(new JournalApiError("offline", 0));
+            await stopped;
+
+            const done = client.retrySignOut();
+            await settle();
+            expect(calls.mock.calls).toEqual([[OFF], [OFF]]);
+            // The prompt stays up while the retry is on its way.
+            expect(client.getSnapshot().signOutUnsaved).toEqual(["spawnApproval"]);
+            expect(revoke).not.toHaveBeenCalled();
+            answers[1].resolve({ notices: true, ...OFF });
             await done;
 
             expect(revoke).toHaveBeenCalledWith(7);
             expect(client.getSnapshot().phase).toBe("signed-out");
-            expect(client.getSnapshot().connectionError).toMatch(UNSAVED);
+            expect(client.getSnapshot().connectionError).toBeUndefined();
         });
 
-        it("says nothing when it was turning auto-approval on that failed", async () => {
-            const client = await signedInWithAutoApproval(false);
-            const { answers } = heldSaves();
-            jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+        it("Try again only waits again for an off that is still on its way", async () => {
+            const client = await signedInWithSwitches(true);
+            const { calls, answers } = held("patchSettings");
+            const revoke = revoked();
+            jest.useFakeTimers();
+            void client.patchUserSettings(OFF);
+            const stopped = client.signOut();
+            await jest.advanceTimersByTimeAsync(3000);
+            await stopped;
+
+            const done = client.retrySignOut();
+            await jest.advanceTimersByTimeAsync(100);
+            answers[0].resolve({ notices: true, ...OFF });
+            await jest.advanceTimersByTimeAsync(0);
+            await done;
+
+            expect(calls.mock.calls).toEqual([[OFF]]);
+            expect(revoke).toHaveBeenCalledWith(7);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+        });
+
+        it("Sign out anyway signs out and the sign-in page says what may still be on", async () => {
+            const client = await signedInWithSwitches(true);
+            const { answers } = held("patchSettings");
+            const consent = held("putCoordinatorConsent");
+            const revoke = revoked();
+            void client.patchUserSettings(OFF);
+            void client.setCoordinatorConsent(false);
+            const stopped = client.signOut();
+            await settle();
+            answers[0].reject(new JournalApiError("offline", 0));
+            consent.answers[0].reject(new JournalApiError("offline", 0));
+            await stopped;
+            expect(client.getSnapshot().signOutUnsaved).toEqual(["consent", "spawnApproval"]);
+
+            await client.signOutAnyway();
+
+            expect(revoke).toHaveBeenCalledWith(7);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+            expect(client.getSnapshot().connectionError).toBe(
+                "Coordinator approval of chats and spawns and Auto-approval may still be on. Sign in and check Settings.",
+            );
+        });
+
+        it("signs out without asking when it was turning auto-approval on that failed", async () => {
+            const client = await signedInWithSwitches(false);
+            const { answers } = held("patchSettings");
+            const revoke = revoked();
 
             void client.patchUserSettings(ON);
             const done = client.signOut();
@@ -213,19 +342,21 @@ describe("Sign out", () => {
             answers[0].reject(new JournalApiError("offline", 0));
             await done;
 
+            expect(revoke).toHaveBeenCalledWith(7);
             expect(client.getSnapshot().phase).toBe("signed-out");
             expect(client.getSnapshot().connectionError).toBeUndefined();
         });
 
-        it("does not wait for an off that already failed before Sign out", async () => {
-            const client = await signedInWithAutoApproval(true);
+        it("does not wait or ask for an off that already failed before Sign out", async () => {
+            const client = await signedInWithSwitches(true);
             jest.spyOn(JournalApi.prototype, "patchSettings").mockRejectedValue(new JournalApiError("offline", 0));
-            const revoke = jest.spyOn(JournalApi.prototype, "revokeDevice").mockResolvedValue(undefined);
+            const revoke = revoked();
 
             await expect(client.patchUserSettings(OFF)).resolves.toBe(false);
             await client.signOut();
 
             expect(revoke).toHaveBeenCalledWith(7);
+            expect(client.getSnapshot().phase).toBe("signed-out");
             expect(client.getSnapshot().connectionError).toBeUndefined();
         });
     });
