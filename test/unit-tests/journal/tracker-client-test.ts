@@ -1980,6 +1980,57 @@ describe("MatronJournalClient notices and user settings", () => {
         expect(client.getSnapshot().userSettings).toEqual({ notices: false, auto_approve_coordinator_spawns: false });
     });
 
+    it("saves a change to auto-approval and another setting as one request per queue", async () => {
+        const { client, state } = makeClient({
+            userSettings: { notices: true, auto_approve_coordinator_spawns: true },
+        });
+        const patchSettings = jest
+            .fn()
+            .mockResolvedValueOnce({ notices: true, auto_approve_coordinator_spawns: false })
+            .mockResolvedValueOnce({ notices: false, auto_approve_coordinator_spawns: false })
+            .mockRejectedValueOnce(new Error("offline"));
+        (state as SettingsInternals).api = { patchSettings };
+
+        await expect(
+            client.patchUserSettings({ notices: false, auto_approve_coordinator_spawns: false }),
+        ).resolves.toBe(true);
+        expect(patchSettings.mock.calls).toEqual([[{ auto_approve_coordinator_spawns: false }], [{ notices: false }]]);
+
+        // Both saved values are confirmed: a later save that fails goes back to them.
+        await expect(client.setNoticesSetting(true)).resolves.toBe(false);
+        expect(client.getSnapshot().userSettings).toEqual({ notices: false, auto_approve_coordinator_spawns: false });
+    });
+
+    it("a setting still saving at sign-out neither delays the next session nor sends what waited", async () => {
+        const { client, state } = makeClient({
+            userSettings: { notices: true, auto_approve_coordinator_spawns: true },
+        });
+        let answerOld: (value: unknown) => void = () => undefined;
+        const oldPatch = jest.fn().mockReturnValue(new Promise((resolve) => (answerOld = resolve)));
+        (state as SettingsInternals).api = { patchSettings: oldPatch };
+        const sending = client.patchUserSettings({ auto_approve_coordinator_spawns: false });
+        const waiting = client.patchUserSettings({ auto_approve_coordinator_spawns: true });
+        await flush();
+        expect(oldPatch).toHaveBeenCalledTimes(1);
+
+        await client.logout();
+        const newPatch = jest.fn().mockResolvedValue({ notices: true, auto_approve_coordinator_spawns: false });
+        (state as SettingsInternals).api = { patchSettings: newPatch };
+        state.state = {
+            ...client.getSnapshot(),
+            phase: "signed-in",
+            userSettings: { notices: true, auto_approve_coordinator_spawns: true },
+        };
+        await expect(client.patchUserSettings({ auto_approve_coordinator_spawns: false })).resolves.toBe(true);
+        expect(newPatch).toHaveBeenCalledTimes(1);
+
+        answerOld({ notices: true, auto_approve_coordinator_spawns: false });
+        await sending;
+        await expect(waiting).resolves.toBe(false);
+        expect(oldPatch).toHaveBeenCalledTimes(1);
+        expect(client.getSnapshot().userSettings?.auto_approve_coordinator_spawns).toBe(false);
+    });
+
     it("reads the spawn setting only when it is a boolean, so an older journal leaves it absent", async () => {
         const { client, state } = makeClient({ userSettings: { notices: true } });
         const internal = state as SettingsInternals;

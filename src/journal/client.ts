@@ -794,10 +794,7 @@ export class MatronJournalClient {
     // PATCH /settings writes run one at a time, in the order chosen, so the journal ends on the
     // latest pick even when an earlier request is slow. Auto-approval is a safety control, so it has
     // a queue of its own: no other setting can delay turning it off.
-    private readonly settingsWrites: Record<"spawnApproval" | "other", Promise<unknown>> = {
-        spawnApproval: Promise.resolve(),
-        other: Promise.resolve(),
-    };
+    private settingsWrites = emptySettingsWrites();
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1152,6 +1149,7 @@ export class MatronJournalClient {
         // A write still pending from this session must not hold up the next session's writes.
         this.coordinatorConsentWrite = Promise.resolve();
         this.coordinatorTransferWrite = Promise.resolve();
+        this.settingsWrites = emptySettingsWrites();
         this.coordinatorConsentPending = 0;
         this.coordinatorTransferPending = 0;
         resetSessionStops();
@@ -3354,6 +3352,15 @@ export class MatronJournalClient {
         const api = this.api;
         const previous = this.state.userSettings;
         if (!api || !previous) return false;
+        const { auto_approve_coordinator_spawns: spawns, ...others } = change;
+        if (spawns !== undefined && Object.keys(others).length) {
+            // One request per queue, so each setting keeps its own order and confirmation.
+            const saved = await Promise.all([
+                this.patchUserSettings({ auto_approve_coordinator_spawns: spawns }),
+                this.patchUserSettings(others),
+            ]);
+            return saved.every(Boolean);
+        }
         ++this.settingsGen;
         const keys = Object.keys(change) as (keyof UserSettings)[];
         const picked = keys.map((key) => ++this.settingsKeyGen[key]);
@@ -3370,6 +3377,8 @@ export class MatronJournalClient {
         const spawnApproval = "auto_approve_coordinator_spawns" in change;
         const queue = spawnApproval ? "spawnApproval" : "other";
         const write = this.settingsWrites[queue].then(() => {
+            // Signed out while this waited its turn: the change belongs to the old session.
+            if (this.api !== api) throw new Error("Signed out");
             heard = { ...this.settingsHeardGen };
             return api.patchSettings(change);
         });
@@ -7623,6 +7632,12 @@ const zeroSettingGens = (): Record<keyof UserSettings, number> => ({
     auto_archive_days: 0,
     auto_approve_coordinator_spawns: 0,
     time_zone: 0,
+});
+
+/** The PATCH /settings queues with nothing waiting. */
+const emptySettingsWrites = (): Record<"spawnApproval" | "other", Promise<unknown>> => ({
+    spawnApproval: Promise.resolve(),
+    other: Promise.resolve(),
 });
 
 /** The label of a notice's one-tap answer; the journal closes the notice when it is tapped. */
