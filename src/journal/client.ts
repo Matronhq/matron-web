@@ -802,9 +802,13 @@ export class MatronJournalClient {
     // The newest change to each Coordinator approval switch while it is still saving, for Sign out
     // to wait on.
     private approvalSwitchSaves = new Map<ApprovalSwitch, { off: boolean; saved: Promise<boolean> }>();
-    // One per request that turns an approval switch on, until it is answered. The end of the
-    // session aborts them: an "on" still on its way must not land after the next session's "off".
-    private approvalOnRequests = new Set<AbortController>();
+    // One per request that turns an approval switch on, until it is answered, with where that
+    // switch is read from. The end of the session aborts them: an "on" still on its way must not
+    // land after the next session's "off".
+    private approvalOnRequests = new Map<AbortController, ApprovalSwitchRead>();
+    // Switches with an "on" in flight when the last session ended, to read again after the next
+    // session's hello: an abort cannot recall a request the journal already has.
+    private approvalRereads = new Set<ApprovalSwitchRead>();
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1198,30 +1202,39 @@ export class MatronJournalClient {
      * wiped, so the session counter is what says the session is over.
      *
      * Turning a switch off is still sent after the session ended, as a best effort: once the
-     * device is revoked the journal refuses it, which is why Sign out waits for these saves first.
-     * It only helps on the other ways a session ends, where the token may still be good.
+     * device is revoked the journal refuses it, which is why Sign out waits for these saves first
+     * (unless the user chose Sign out anyway). It only helps on the other ways a session ends,
+     * where the token may still be good.
      *
      * Turning one on is aborted when the session ends. An abort cannot recall a request the
-     * journal already has, so if it is answered after a new session began, `reread` asks the
-     * journal what the switch is now: the new session may have turned it off before the old "on"
-     * landed.
+     * journal already has, and the desktop build cannot abort at all, so the "on" may still land
+     * after the next session turned the switch off. `logout` therefore notes the switch for the
+     * next session to read again after its hello; and a request that is only answered once that
+     * session is running has the switch read again there and then.
      */
     private async sendApprovalSwitch<T>(
+        api: JournalApi,
         gen: number,
         on: boolean,
         send: (signal?: AbortSignal) => Promise<T>,
-        reread: () => void,
+        read: ApprovalSwitchRead,
     ): Promise<T | undefined> {
         if (!on) return send();
         if (this.sessionGen !== gen) return undefined;
         const request = new AbortController();
-        this.approvalOnRequests.add(request);
+        this.approvalOnRequests.set(request, read);
         try {
             return await send(request.signal);
         } finally {
             this.approvalOnRequests.delete(request);
-            if (this.sessionGen !== gen && this.api) reread();
+            // Answered in a later session (not in this one's last moments, nor while signed out).
+            if (this.api && this.api !== api) this.rereadApprovalSwitch(read);
         }
+    }
+
+    private rereadApprovalSwitch(read: ApprovalSwitchRead): void {
+        if (read === "settings") void this.loadSettings();
+        else void this.loadCoordinatorConsent();
     }
 
     /** Notes a change to an approval switch that is on its way to the journal. */
@@ -1235,7 +1248,10 @@ export class MatronJournalClient {
 
     public async logout(message?: string): Promise<void> {
         this.sessionGen += 1;
-        for (const request of this.approvalOnRequests) request.abort();
+        for (const [request, read] of this.approvalOnRequests) {
+            this.approvalRereads.add(read);
+            request.abort();
+        }
         this.approvalOnRequests.clear();
         for (const controller of this.inFlightUploads.values()) controller.abort();
         this.inFlightUploads.clear();
@@ -3506,13 +3522,14 @@ export class MatronJournalClient {
                 return api.patchSettings(change);
             }
             const answer = await this.sendApprovalSwitch(
+                api,
                 gen,
                 change.auto_approve_coordinator_spawns === true,
                 (signal) => {
                     heard = { ...this.settingsHeardGen };
                     return signal ? api.patchSettings(change, signal) : api.patchSettings(change);
                 },
-                () => void this.loadSettings(),
+                "settings",
             );
             if (answer === undefined) throw new Error("Signed out");
             return answer;
@@ -3976,11 +3993,12 @@ export class MatronJournalClient {
         const write = this.coordinatorConsentWrite.then(async () => {
             try {
                 const answer = await this.sendApprovalSwitch(
+                    api,
                     gen,
                     enabled,
                     (signal) =>
                         signal ? api.putCoordinatorConsent(enabled, signal) : api.putCoordinatorConsent(enabled),
-                    () => void this.loadCoordinatorConsent(),
+                    "coordinator",
                 );
                 if (answer === undefined) return;
                 const stored = parseCoordinatorConsent(answer) ?? enabled;
@@ -4031,13 +4049,14 @@ export class MatronJournalClient {
         const write = this.coordinatorTransferWrite.then(async () => {
             try {
                 const answer = await this.sendApprovalSwitch(
+                    api,
                     gen,
                     enabled,
                     (signal) =>
                         signal
                             ? api.putCoordinatorTransferConsent(enabled, signal)
                             : api.putCoordinatorTransferConsent(enabled),
-                    () => void this.loadCoordinatorConsent(),
+                    "coordinator",
                 );
                 if (answer === undefined) return;
                 const stored = parseCoordinatorTransferConsent(answer) ?? enabled;
@@ -6893,6 +6912,10 @@ export class MatronJournalClient {
 
         if (hello?.settings !== undefined) this.applySettingsFrame(hello.settings);
         if (hello !== undefined) this.applyHelloCoordinator(hello);
+        // An approval switch whose "on" was cut off when the last session ended: the journal may
+        // have taken it all the same, so ask what the switch is now.
+        for (const read of this.approvalRereads) this.rereadApprovalSwitch(read);
+        this.approvalRereads.clear();
         // A routine marker missed while offline is never replayed: refetch while the sheet shows them.
         if (this.routinesViewers > 0) void this.loadRoutines();
         // The For you badge counts open items awaiting the user, so the inbox loads on every
@@ -7853,6 +7876,9 @@ export function approvalSwitchNames(switches: readonly ApprovalSwitch[]): string
 /** Shown on the sign-in page after "Sign out anyway". */
 const signOutUnsavedWarning = (switches: readonly ApprovalSwitch[]): string =>
     `${approvalSwitchNames(switches)} may still be on. Sign in and check Settings.`;
+
+/** Where an approval switch is read from: GET /settings or GET /coordinator. */
+type ApprovalSwitchRead = "settings" | "coordinator";
 
 /** The PATCH /settings queues with nothing waiting. */
 const emptySettingsWrites = (): Record<"spawnApproval" | "other", Promise<unknown>> => ({

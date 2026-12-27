@@ -114,15 +114,21 @@ describe("Sign out", () => {
             return client;
         }
 
-        // Each call waits here until the test answers it.
-        function held(method: "patchSettings" | "putCoordinatorConsent" | "putCoordinatorTransferConsent"): {
-            calls: jest.SpyInstance;
-            answers: Answer[];
-        } {
+        // Each call waits here until the test answers it. Like fetch, a call given a signal is
+        // rejected the moment that signal aborts; `abortable: false` is a build that cannot abort.
+        function held(
+            method: "patchSettings" | "putCoordinatorConsent" | "putCoordinatorTransferConsent",
+            { abortable = true } = {},
+        ): { calls: jest.SpyInstance; answers: Answer[] } {
             const answers: Answer[] = [];
-            const calls = jest
-                .spyOn(JournalApi.prototype, method)
-                .mockImplementation(() => new Promise((resolve, reject) => answers.push({ resolve, reject })) as never);
+            const calls = jest.spyOn(JournalApi.prototype, method).mockImplementation(
+                ((_body: unknown, signal?: AbortSignal) =>
+                    new Promise((resolve, reject) => {
+                        answers.push({ resolve, reject });
+                        if (abortable)
+                            signal?.addEventListener("abort", () => reject(new JournalApiError("aborted", 0)));
+                    })) as never,
+            );
             return { calls, answers };
         }
 
@@ -379,24 +385,62 @@ describe("Sign out", () => {
             },
         );
 
-        it.each([
+        const READS = [
             [...SWITCHES[0], "settings"],
             [...SWITCHES[1], "coordinator"],
             [...SWITCHES[2], "coordinator"],
-        ] as const)(
-            "reads the %s switch again when an old on is answered after the next sign-in",
+        ] as const;
+
+        // The same browser signs in again and the journal says hello.
+        async function signInAgain(client: MatronJournalClient): Promise<void> {
+            const internals = client as unknown as {
+                startSession(session: Session): Promise<void>;
+                handleReady(hello?: unknown): Promise<void>;
+            };
+            localStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+            await internals.startSession(SESSION);
+            await internals.handleReady({ coordinator_convo_id: null });
+            await settle();
+        }
+
+        it.each(READS)(
+            "reads the %s switch again after the next sign-in when sign-out cut an on short",
             async (_name, method, send, _body, read) => {
                 const client = await signedInWithSwitches(false);
-                const { answers } = held(method);
+                held(method);
+                send(client, true);
+                await settle();
+                const reads = jest.spyOn(JournalApi.prototype, read).mockClear();
+
+                // The abort rejects the request at once, while the old session is still ending:
+                // nothing is read with the token that is being given up.
+                await client.logout();
+                await settle();
+                expect(reads).not.toHaveBeenCalled();
+
+                await signInAgain(client);
+                expect(reads).toHaveBeenCalledTimes(1);
+
+                // Once only: a reconnect does not read it again.
+                await (client as unknown as { handleReady(hello?: unknown): Promise<void> }).handleReady({
+                    coordinator_convo_id: null,
+                });
+                await settle();
+                expect(reads).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it.each(READS)(
+            "reads the %s switch again when a build that cannot abort hears the old on after the next sign-in",
+            async (_name, method, send, _body, read) => {
+                const client = await signedInWithSwitches(false);
+                const { answers } = held(method, { abortable: false });
                 send(client, true);
                 await settle();
                 await client.logout();
-
-                // The same browser signs in again; only then does the journal answer the old "on".
-                localStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
-                await (client as unknown as { startSession(session: Session): Promise<void> }).startSession(SESSION);
-                await settle();
+                await signInAgain(client);
                 const reads = jest.spyOn(JournalApi.prototype, read).mockClear();
+
                 answers[0].resolve({});
                 await settle();
 
@@ -404,10 +448,10 @@ describe("Sign out", () => {
             },
         );
 
-        it.each(SWITCHES)("reads nothing again when an old %s on is answered while signed out", async (...row) => {
+        it.each(SWITCHES)("reads nothing when an old %s on is answered while signed out", async (...row) => {
             const [, method, send] = row;
             const client = await signedInWithSwitches(false);
-            const { answers } = held(method);
+            const { answers } = held(method, { abortable: false });
             send(client, true);
             await settle();
             await client.logout();
