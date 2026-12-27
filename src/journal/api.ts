@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
 Please see LICENSE files in the repository root for full details.
 */
 
+import { deviceTimeZone } from "./date-format";
 import {
     isObject,
     type AccountEmail,
@@ -53,6 +54,7 @@ import {
     type ProjectFeedKind,
     type ProjectFeedPage,
     type UserDefaults,
+    type UserSettings,
     type JournalUser,
 } from "./types";
 import type { Contact, ContactInvite, InviteAskAnswer, InviteAskDecision, InviteOpened } from "./contacts";
@@ -1321,17 +1323,13 @@ export class JournalApi {
     // ── User settings (journal /settings; 404 on a journal without them) ──
 
     /** GET /settings — the user's journal settings. */
-    public settings(): Promise<{ notices?: unknown; auto_approve_coordinator_spawns?: unknown }> {
-        return this.json<{ notices?: unknown; auto_approve_coordinator_spawns?: unknown }>("/settings");
+    public settings(): Promise<Partial<Record<keyof UserSettings, unknown>>> {
+        return this.json("/settings");
     }
 
     /** PATCH /settings — change any subset; the whole settings object comes back. */
-    public patchSettings(body: {
-        notices?: boolean;
-        auto_archive_days?: number;
-        auto_approve_coordinator_spawns?: boolean;
-    }): Promise<{ notices?: unknown; auto_approve_coordinator_spawns?: unknown }> {
-        return this.json<{ notices?: unknown; auto_approve_coordinator_spawns?: unknown }>("/settings", {
+    public patchSettings(body: Partial<UserSettings>): Promise<Partial<Record<keyof UserSettings, unknown>>> {
+        return this.json("/settings", {
             method: "PATCH",
             body,
         });
@@ -1553,7 +1551,10 @@ export class JournalApi {
 
         const jsonBody = options.rawBody === undefined && options.body ? JSON.stringify(options.body) : undefined;
         const body = options.rawBody ?? jsonBody;
-        const extraHeaders = authenticated ? { ...ITEM_KINDS_HEADER, ...options.headers } : options.headers;
+        const zone = authenticated && deviceTimeZone();
+        const extraHeaders = authenticated
+            ? { ...ITEM_KINDS_HEADER, ...(zone && { "X-Matron-Time-Zone": zone }), ...options.headers }
+            : options.headers;
         const electron = electronBridge();
         if (electron && options.rawBody !== undefined) {
             throw new JournalApiError(

@@ -36,6 +36,7 @@ import {
     ROUTINE_TRIGGER_KINDS,
     normalizeRoutinePrompt,
     type RoutineDraft,
+    routineDefaultZone,
     routineLastFireFailed,
     routineOutcomeWords,
     RoutineRules,
@@ -541,13 +542,13 @@ function draftTrigger(draft: EditorDraft): RoutineTrigger {
         : { kind: draft.triggerKind, threshold: draft.threshold, ...draft.window };
 }
 
-function initialDraft(routine: Routine | undefined): EditorDraft {
+function initialDraft(routine: Routine | undefined, zone: string): EditorDraft {
     if (!routine) {
         return {
             name: "",
             title: "",
             prompt: "",
-            tz: RoutineRules.defaultZone,
+            tz: zone,
             mode: "schedule",
             cron: DEFAULT_CRON,
             triggerKind: "context_over",
@@ -591,7 +592,8 @@ function RoutineEditor({
     onDone: () => void;
 }): React.ReactElement {
     const isNew = routine === undefined;
-    const [draft, setDraft] = useState<EditorDraft>(() => initialDraft(routine));
+    const [zone] = useState(() => routineDefaultZone(client.getSnapshot().userSettings?.time_zone));
+    const [draft, setDraft] = useState<EditorDraft>(() => initialDraft(routine, zone));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
     const [note, setNote] = useState<string>();
@@ -738,7 +740,7 @@ function RoutineEditor({
                             id="mj-routine-tz"
                             type="text"
                             value={draft.tz}
-                            placeholder={RoutineRules.defaultZone}
+                            placeholder={zone}
                             spellCheck={false}
                             onChange={(event) => update({ tz: event.target.value })}
                         />

@@ -11,6 +11,7 @@ import {
     parseRoutine,
     parseRoutineList,
     type Routine,
+    routineDefaultZone,
     routineErrorMessage,
     routineFormError,
     routineLastFireFailed,
@@ -67,6 +68,38 @@ describe("cronWords", () => {
     });
 });
 
+describe("routine zones", () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    it("defaults the draft and validation example to home, device, then the journal default", () => {
+        const options = new Intl.DateTimeFormat().resolvedOptions();
+        const zone = jest.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+        zone.mockReturnValue({ ...options, timeZone: "Asia/Tokyo" });
+        expect(routineDefaultZone("Europe/Berlin")).toBe("Europe/Berlin");
+        expect(routineDefaultZone(null)).toBe("Asia/Tokyo");
+        expect(routineDefaultZone("+01:00")).toBe("Asia/Tokyo");
+        const draft = { title: "Weekly", prompt: "Review", schedule: "0 9 * * 1", tz: "+01:00" };
+        expect(routineFormError("weekly", draft, "Asia/Kolkata")).toContain("Asia/Kolkata");
+        expect(routineFormError("weekly", draft, null)).toContain("Asia/Tokyo");
+        zone.mockReturnValue({ ...options, timeZone: "" });
+        expect(routineDefaultZone(null)).toBe("Europe/London");
+        expect(routineFormError("weekly", draft)).toContain("Europe/London");
+    });
+
+    it("keeps the journal default on a stored row missing its zone", () => {
+        expect(parseRoutine({ ...routine(), tz: undefined })?.tz).toBe("Europe/London");
+        expect(parseRoutine({ ...routine(), tz: "" })?.tz).toBe("Europe/London");
+    });
+
+    it("keeps a stored zone the browser does not know and skips the local time", () => {
+        const row = parseRoutine(routine({ tz: "Unknown/Zone", next_at: NOW }))!;
+        expect(row.tz).toBe("Unknown/Zone");
+        expect(routineWhenWords(row)).toBe("Every day at 07:05 (Unknown/Zone)");
+    });
+});
+
 describe("routine words", () => {
     it("says what sets a trigger off", () => {
         expect(triggerWords({ kind: "context_over", threshold: 40 })).toBe(
@@ -84,7 +117,7 @@ describe("routine words", () => {
     });
 
     it("names the zone after a schedule, and falls back to the raw cron", () => {
-        expect(routineWhenWords(routine({ schedule: "30 18 * * 1-5", tz: "America/New_York" }))).toBe(
+        expect(routineWhenWords(routine({ schedule: "30 18 * * 1-5", tz: "America/New_York" }))).toContain(
             "Monday to Friday at 18:30 (America/New_York)",
         );
         expect(routineWhenWords(routine({ schedule: "0 9 1 * 1" }))).toBe("Cron 0 9 1 * 1 (Europe/London)");

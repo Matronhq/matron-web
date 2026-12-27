@@ -14,8 +14,10 @@ Please see LICENSE files in the repository root for full details.
  * any request goes out (the journal answers a bare 400 for every one of them).
  */
 
-import { dateTimeFormat } from "./date-format";
+import { dateTimeFormat, deviceTimeZone, isValidZone } from "./date-format";
 import { formatRelativeTime } from "./tracker/format";
+
+export { isValidZone };
 
 export type RoutineTriggerKind = "context_over" | "stalled" | "disk_under" | "allowance_expiring";
 
@@ -452,14 +454,8 @@ export function isValidRoutineName(name: string): boolean {
     return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name);
 }
 
-export function isValidZone(tz: string): boolean {
-    if (!tz || tz.length > 64) return false;
-    try {
-        new Intl.DateTimeFormat(undefined, { timeZone: tz });
-        return true;
-    } catch {
-        return false;
-    }
+export function routineDefaultZone(home?: string | null): string {
+    return isValidZone(home) ? home : (deviceTimeZone() ?? RoutineRules.defaultZone);
 }
 
 /**
@@ -542,7 +538,12 @@ export function normalizeRoutinePrompt(prompt: string): string {
 }
 
 /** Why this form can't be saved, or null. */
-export function routineFormError(name: string, draft: RoutineDraft): string | null {
+export function routineFormError(
+    name: string,
+    draft: RoutineDraft,
+    home?: string | null,
+    storedZone?: string,
+): string | null {
     if (!isValidRoutineName(name)) {
         return "The name must be lowercase letters, digits and dashes, start with a letter or digit, and be at most 64 characters.";
     }
@@ -558,7 +559,9 @@ export function routineFormError(name: string, draft: RoutineDraft): string | nu
         return `The prompt can be at most ${RoutineRules.promptMaxLength} characters.`;
     }
     if (draft.schedule !== undefined) {
-        if (!isValidZone(draft.tz)) return `"${draft.tz}" is not a time zone. Use a name such as Europe/London.`;
+        if (draft.tz !== storedZone && !isValidZone(draft.tz)) {
+            return `"${draft.tz}" is not a time zone. Use a name such as ${routineDefaultZone(home)}.`;
+        }
         const problem = routineScheduleError(draft.schedule);
         if (problem) return problem;
     }

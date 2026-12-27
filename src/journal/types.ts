@@ -887,6 +887,8 @@ export interface ClientState {
     autoArchiveError?: string;
     /** The last failed save of the Coordinator spawn auto-approval setting. */
     spawnApprovalError?: string;
+    /** The last failed save of the home time zone. */
+    timeZoneError?: string;
     /** Settings → Coordinator: whether the Coordinator may answer chat and spawn asks (`consent`
      *  on GET /coordinator). `enabled` undefined = not known yet, or a journal without the switch. */
     coordinatorConsent?: { enabled?: boolean; error?: string };
@@ -983,6 +985,8 @@ export interface BoxDefaultsState {
 /** Per-user journal settings. `notices`: agents file things to read as notice items. */
 export interface UserSettings {
     notices: boolean;
+    /** Home zone for new routines. Null until set, absent on older journals. */
+    time_zone?: string | null;
     /** Auto-archive idle conversations after this many days (0 = off); absent on an older journal. */
     auto_archive_days?: number;
     /** Start sessions the Coordinator requests on the user's own online boxes without a consent card
