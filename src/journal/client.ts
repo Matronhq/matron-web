@@ -1197,10 +1197,9 @@ export class MatronJournalClient {
      * waited its turn (undefined then). `logout` only clears `this.api` after the local database is
      * wiped, so the session counter is what says the session is over.
      *
-     * Turning a switch off still goes out after the session ended. Sign out from Settings never
-     * gets here with one waiting: it sends every pending change before it revokes the token. This
-     * is for the other ways a session ends (another tab signed out, the device was revoked): the
-     * token may be dead by then and the journal refuses the request, but nothing is lost by asking.
+     * Turning a switch off is still sent after the session ended, as a best effort: once the
+     * device is revoked the journal refuses it, which is why Sign out waits for these saves first.
+     * It only helps on the other ways a session ends, where the token may still be good.
      *
      * Turning one on is aborted when the session ends. An abort cannot recall a request the
      * journal already has, so if it is answered after a new session began, `reread` asks the
