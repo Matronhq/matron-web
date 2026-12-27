@@ -802,13 +802,9 @@ export class MatronJournalClient {
     // The newest change to each Coordinator approval switch while it is still saving, for Sign out
     // to wait on.
     private approvalSwitchSaves = new Map<ApprovalSwitch, { off: boolean; saved: Promise<boolean> }>();
-    // One per request that turns an approval switch on, until it is answered, with where that
-    // switch is read from. The end of the session aborts them: an "on" still on its way must not
-    // land after the next session's "off".
-    private approvalOnRequests = new Map<AbortController, ApprovalSwitchRead>();
-    // Switches with an "on" in flight when the last session ended, to read again after the next
-    // session's hello: an abort cannot recall a request the journal already has.
-    private approvalRereads = new Set<ApprovalSwitchRead>();
+    // One per request that turns an approval switch on, until it is answered. The end of the
+    // session aborts them: an "on" still on its way must not land after the next session's "off".
+    private approvalOnRequests = new Set<AbortController>();
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1206,11 +1202,10 @@ export class MatronJournalClient {
      * (unless the user chose Sign out anyway). It only helps on the other ways a session ends,
      * where the token may still be good.
      *
-     * Turning one on is aborted when the session ends. An abort cannot recall a request the
-     * journal already has, and the desktop build cannot abort at all, so the "on" may still land
-     * after the next session turned the switch off. `logout` therefore notes the switch for the
-     * next session to read again after its hello; and a request that is only answered once that
-     * session is running has the switch read again there and then.
+     * Turning one on is aborted when the session ends. The desktop build cannot abort, which is
+     * what the re-read is for: there the old "on" may be answered once a later session is running,
+     * after that session turned the switch off, so the switch is read again there and then. It is
+     * never read in the old session's last moments, with the token that is being given up.
      */
     private async sendApprovalSwitch<T>(
         api: JournalApi,
@@ -1222,12 +1217,12 @@ export class MatronJournalClient {
         if (!on) return send();
         if (this.sessionGen !== gen) return undefined;
         const request = new AbortController();
-        this.approvalOnRequests.set(request, read);
+        this.approvalOnRequests.add(request);
         try {
             return await send(request.signal);
         } finally {
             this.approvalOnRequests.delete(request);
-            // Answered in a later session (not in this one's last moments, nor while signed out).
+            // Only once a later session has begun: not while this one ends, nor while signed out.
             if (this.api && this.api !== api) this.rereadApprovalSwitch(read);
         }
     }
@@ -1248,10 +1243,7 @@ export class MatronJournalClient {
 
     public async logout(message?: string): Promise<void> {
         this.sessionGen += 1;
-        for (const [request, read] of this.approvalOnRequests) {
-            this.approvalRereads.add(read);
-            request.abort();
-        }
+        for (const request of this.approvalOnRequests) request.abort();
         this.approvalOnRequests.clear();
         for (const controller of this.inFlightUploads.values()) controller.abort();
         this.inFlightUploads.clear();
@@ -6912,10 +6904,6 @@ export class MatronJournalClient {
 
         if (hello?.settings !== undefined) this.applySettingsFrame(hello.settings);
         if (hello !== undefined) this.applyHelloCoordinator(hello);
-        // An approval switch whose "on" was cut off when the last session ended: the journal may
-        // have taken it all the same, so ask what the switch is now.
-        for (const read of this.approvalRereads) this.rereadApprovalSwitch(read);
-        this.approvalRereads.clear();
         // A routine marker missed while offline is never replayed: refetch while the sheet shows them.
         if (this.routinesViewers > 0) void this.loadRoutines();
         // The For you badge counts open items awaiting the user, so the inbox loads on every

@@ -404,29 +404,23 @@ describe("Sign out", () => {
         }
 
         it.each(READS)(
-            "reads the %s switch again after the next sign-in when sign-out cut an on short",
+            "reads nothing with the old token when sign-out cuts an %s on short",
             async (_name, method, send, _body, read) => {
                 const client = await signedInWithSwitches(false);
                 held(method);
+                const finishWipe = heldWipe(client);
                 send(client, true);
                 await settle();
                 const reads = jest.spyOn(JournalApi.prototype, read).mockClear();
 
-                // The abort rejects the request at once, while the old session is still ending:
-                // nothing is read with the token that is being given up.
-                await client.logout();
+                // The abort rejects the request at once, while the old session is still ending.
+                const out = client.logout();
                 await settle();
                 expect(reads).not.toHaveBeenCalled();
-
-                await signInAgain(client);
-                expect(reads).toHaveBeenCalledTimes(1);
-
-                // Once only: a reconnect does not read it again.
-                await (client as unknown as { handleReady(hello?: unknown): Promise<void> }).handleReady({
-                    coordinator_convo_id: null,
-                });
+                finishWipe();
+                await out;
                 await settle();
-                expect(reads).toHaveBeenCalledTimes(1);
+                expect(reads).not.toHaveBeenCalled();
             },
         );
 
