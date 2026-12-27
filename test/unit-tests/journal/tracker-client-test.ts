@@ -2018,6 +2018,99 @@ describe("MatronJournalClient notices and user settings", () => {
         expect(internal.api.items).toHaveBeenCalledWith({ state: "open", limit: 500 });
         expect(client.getSnapshot().inboxItems).toHaveLength(1);
     });
+
+    it("on (re)connect reads the open item and the open mission again", async () => {
+        const { state } = makeClient({
+            trackerView: { open: true, view: "inbox", selectedItemId: 7, selectedMissionId: 5 },
+            trackerItem: { item: item({ num: 7 }), comments: [] },
+            trackerMission: missionDetail({ num: 5 }),
+        });
+        const internal = state as SettingsInternals;
+        internal.database = {
+            outbox: jest.fn().mockResolvedValue([]),
+            conversations: jest.fn().mockResolvedValue([]),
+            cursor: jest.fn().mockResolvedValue(undefined),
+        };
+        internal.connection = { send: jest.fn() };
+        internal.api = {
+            items: jest.fn().mockResolvedValue({ items: [], next_cursor: null }),
+            item: jest.fn().mockResolvedValue({ item: item({ num: 7, title: "Newer" }), comments: [] }),
+            mission: jest.fn().mockResolvedValue(missionDetail({ num: 5 })),
+        };
+
+        await internal.handleReady({ kind: "control", op: "hello_ok" });
+        await flush();
+
+        expect(internal.api.item).toHaveBeenCalledWith(7);
+        expect(internal.api.mission).toHaveBeenCalledWith(5);
+        expect(internal.state.trackerItem?.item.title).toBe("Newer");
+    });
+
+    it("on (re)connect reads the open item and mission again when their last load failed", async () => {
+        const { state } = makeClient({
+            trackerView: { open: true, view: "inbox", selectedItemId: 7, selectedMissionId: 5 },
+            itemLoadError: { id: "7", message: "offline" },
+            missionLoadError: { id: "5", message: "offline" },
+        });
+        const internal = state as SettingsInternals;
+        internal.database = {
+            outbox: jest.fn().mockResolvedValue([]),
+            conversations: jest.fn().mockResolvedValue([]),
+            cursor: jest.fn().mockResolvedValue(undefined),
+        };
+        internal.connection = { send: jest.fn() };
+        internal.api = {
+            items: jest.fn().mockResolvedValue({ items: [], next_cursor: null }),
+            item: jest.fn().mockResolvedValue({ item: item({ num: 7 }), comments: [] }),
+            mission: jest.fn().mockResolvedValue(missionDetail({ num: 5 })),
+        };
+
+        await internal.handleReady({ kind: "control", op: "hello_ok" });
+        await flush();
+
+        expect(internal.api.item).toHaveBeenCalledWith(7);
+        expect(internal.api.mission).toHaveBeenCalledWith(5);
+        expect(internal.state.itemLoadError).toBeUndefined();
+        expect(internal.state.missionLoadError).toBeUndefined();
+    });
+
+    it("on (re)connect reads no item or mission that is not open", async () => {
+        // A detail left from an earlier selection, a closed tracker, and a selection still loading.
+        for (const overrides of [
+            {
+                trackerView: { open: true, view: "inbox" as const, selectedItemId: 8 },
+                trackerItem: { item: item({ num: 7 }), comments: [] },
+            },
+            { trackerItem: { item: item({ num: 7 }), comments: [] }, trackerMission: missionDetail({ num: 5 }) },
+            { trackerView: { open: true, view: "inbox" as const, selectedItemId: 7, selectedMissionId: 5 } },
+            // A failed load of something no longer selected.
+            {
+                trackerView: { open: true, view: "inbox" as const, selectedItemId: 7, selectedMissionId: 5 },
+                itemLoadError: { id: "8", message: "offline" },
+                missionLoadError: { id: "6", message: "offline" },
+            },
+        ]) {
+            const { state } = makeClient(overrides);
+            const internal = state as SettingsInternals;
+            internal.database = {
+                outbox: jest.fn().mockResolvedValue([]),
+                conversations: jest.fn().mockResolvedValue([]),
+                cursor: jest.fn().mockResolvedValue(undefined),
+            };
+            internal.connection = { send: jest.fn() };
+            internal.api = {
+                items: jest.fn().mockResolvedValue({ items: [], next_cursor: null }),
+                item: jest.fn(),
+                mission: jest.fn(),
+            };
+
+            await internal.handleReady({ kind: "control", op: "hello_ok" });
+            await flush();
+
+            expect(internal.api.item).not.toHaveBeenCalled();
+            expect(internal.api.mission).not.toHaveBeenCalled();
+        }
+    });
 });
 
 describe("commentFailureMessage", () => {
