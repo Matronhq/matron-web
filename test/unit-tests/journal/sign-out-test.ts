@@ -379,6 +379,48 @@ describe("Sign out", () => {
             },
         );
 
+        it.each([
+            [...SWITCHES[0], "settings"],
+            [...SWITCHES[1], "coordinator"],
+            [...SWITCHES[2], "coordinator"],
+        ] as const)(
+            "reads the %s switch again when an old on is answered after the next sign-in",
+            async (_name, method, send, _body, read) => {
+                const client = await signedInWithSwitches(false);
+                const { answers } = held(method);
+                send(client, true);
+                await settle();
+                await client.logout();
+
+                // The same browser signs in again; only then does the journal answer the old "on".
+                localStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+                await (client as unknown as { startSession(session: Session): Promise<void> }).startSession(SESSION);
+                await settle();
+                const reads = jest.spyOn(JournalApi.prototype, read).mockClear();
+                answers[0].resolve({});
+                await settle();
+
+                expect(reads).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it.each(SWITCHES)("reads nothing again when an old %s on is answered while signed out", async (...row) => {
+            const [, method, send] = row;
+            const client = await signedInWithSwitches(false);
+            const { answers } = held(method);
+            send(client, true);
+            await settle();
+            await client.logout();
+            const settings = jest.spyOn(JournalApi.prototype, "settings").mockClear();
+            const coordinator = jest.spyOn(JournalApi.prototype, "coordinator").mockClear();
+
+            answers[0].resolve({});
+            await settle();
+
+            expect(settings).not.toHaveBeenCalled();
+            expect(coordinator).not.toHaveBeenCalled();
+        });
+
         it.each(SWITCHES)(
             "does not send a waiting %s on once sign-out has begun, even before the session is gone",
             async (_name, method, send, body) => {

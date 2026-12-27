@@ -1195,13 +1195,23 @@ export class MatronJournalClient {
     /**
      * Sends a change to an approval switch, unless the session it was made in has ended while it
      * waited its turn (undefined then). `logout` only clears `this.api` after the local database is
-     * wiped, so the session counter is what says the session is over. Turning a switch off still
-     * goes out: an earlier "on" would otherwise stay in force. Turning one on can be aborted.
+     * wiped, so the session counter is what says the session is over.
+     *
+     * Turning a switch off still goes out after the session ended. Sign out from Settings never
+     * gets here with one waiting: it sends every pending change before it revokes the token. This
+     * is for the other ways a session ends (another tab signed out, the device was revoked): the
+     * token may be dead by then and the journal refuses the request, but nothing is lost by asking.
+     *
+     * Turning one on is aborted when the session ends. An abort cannot recall a request the
+     * journal already has, so if it is answered after a new session began, `reread` asks the
+     * journal what the switch is now: the new session may have turned it off before the old "on"
+     * landed.
      */
     private async sendApprovalSwitch<T>(
         gen: number,
         on: boolean,
         send: (signal?: AbortSignal) => Promise<T>,
+        reread: () => void,
     ): Promise<T | undefined> {
         if (!on) return send();
         if (this.sessionGen !== gen) return undefined;
@@ -1211,6 +1221,7 @@ export class MatronJournalClient {
             return await send(request.signal);
         } finally {
             this.approvalOnRequests.delete(request);
+            if (this.sessionGen !== gen && this.api) reread();
         }
     }
 
@@ -3502,6 +3513,7 @@ export class MatronJournalClient {
                     heard = { ...this.settingsHeardGen };
                     return signal ? api.patchSettings(change, signal) : api.patchSettings(change);
                 },
+                () => void this.loadSettings(),
             );
             if (answer === undefined) throw new Error("Signed out");
             return answer;
@@ -3964,8 +3976,12 @@ export class MatronJournalClient {
         const gen = this.sessionGen;
         const write = this.coordinatorConsentWrite.then(async () => {
             try {
-                const answer = await this.sendApprovalSwitch(gen, enabled, (signal) =>
-                    signal ? api.putCoordinatorConsent(enabled, signal) : api.putCoordinatorConsent(enabled),
+                const answer = await this.sendApprovalSwitch(
+                    gen,
+                    enabled,
+                    (signal) =>
+                        signal ? api.putCoordinatorConsent(enabled, signal) : api.putCoordinatorConsent(enabled),
+                    () => void this.loadCoordinatorConsent(),
                 );
                 if (answer === undefined) return;
                 const stored = parseCoordinatorConsent(answer) ?? enabled;
@@ -4015,10 +4031,14 @@ export class MatronJournalClient {
         const gen = this.sessionGen;
         const write = this.coordinatorTransferWrite.then(async () => {
             try {
-                const answer = await this.sendApprovalSwitch(gen, enabled, (signal) =>
-                    signal
-                        ? api.putCoordinatorTransferConsent(enabled, signal)
-                        : api.putCoordinatorTransferConsent(enabled),
+                const answer = await this.sendApprovalSwitch(
+                    gen,
+                    enabled,
+                    (signal) =>
+                        signal
+                            ? api.putCoordinatorTransferConsent(enabled, signal)
+                            : api.putCoordinatorTransferConsent(enabled),
+                    () => void this.loadCoordinatorConsent(),
                 );
                 if (answer === undefined) return;
                 const stored = parseCoordinatorTransferConsent(answer) ?? enabled;
