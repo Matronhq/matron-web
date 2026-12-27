@@ -5087,16 +5087,27 @@ export class MatronJournalClient {
     /**
      * The item or mission that is open is read again on every (re)connect. Its changes while this
      * tab was offline otherwise reach it only when the replay gets to their markers, and after a
-     * snapshot resync, which replays nothing, not at all. Nothing is read for a detail that has
-     * not loaded yet: the pane's own load is already on its way.
+     * snapshot resync, which replays nothing, not at all. One whose last load failed is read
+     * again too: being offline is the likeliest reason it failed. Nothing is read for a detail
+     * that is still loading for the first time: the pane's own load is already on its way.
      */
     #reloadOpenTrackerDetail(): void {
         const view = this.state.trackerView;
         if (!view?.open) return;
-        const item = this.state.trackerItem?.item.num;
-        if (item != null && this.isSelectedTrackerItem(item)) void this.loadItem(item);
+        const item = view.selectedItemId;
+        if (
+            item != null &&
+            (this.state.trackerItem?.item.num === item || this.state.itemLoadError?.id === String(item))
+        ) {
+            void this.loadItem(item);
+        }
         const mission = view.selectedMissionId;
-        if (mission != null && this.state.trackerMission?.mission?.num === mission) void this.loadMission(mission);
+        if (
+            mission != null &&
+            (this.state.trackerMission?.mission?.num === mission || this.state.missionLoadError?.id === String(mission))
+        ) {
+            void this.loadMission(mission);
+        }
     }
 
     public async loadItem(id: number | string): Promise<void> {
