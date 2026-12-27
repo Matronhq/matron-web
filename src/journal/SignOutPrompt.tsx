@@ -44,7 +44,8 @@ export function SignOutUnsavedSheet({
             }}
         >
             <p id="mj-sign-out-unsaved-body" className="mj_DeviceSheet_warning">
-                {approvalSwitchNames(switches)} may still be on: turning it off was not saved.
+                {approvalSwitchNames(switches)} may still be on: turning {switches.length > 1 ? "them" : "it"} off was
+                not saved.
             </p>
             <div className="mj_UploadConfirm_actions">
                 <button

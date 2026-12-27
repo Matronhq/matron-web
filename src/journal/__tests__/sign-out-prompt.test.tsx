@@ -47,7 +47,18 @@ describe("SignOutUnsavedSheet", () => {
         const dialog = document.querySelector('[role="alertdialog"]');
         expect(dialog?.textContent).toContain("Not signed out yet");
         expect(dialog?.textContent).toContain(
-            "Coordinator approval of file transfers and Auto-approval may still be on: turning it off was not saved.",
+            "Coordinator approval of file transfers and Auto-approval may still be on: turning them off was not saved.",
+        );
+    });
+
+    it("says it for a single switch", async () => {
+        await act(async () => {
+            root.render(
+                <SignOutUnsavedSheet client={client as unknown as MatronJournalClient} switches={["consent"]} />,
+            );
+        });
+        expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+            "Coordinator approval of chats and spawns may still be on: turning it off was not saved.",
         );
     });
 
