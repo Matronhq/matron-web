@@ -536,6 +536,11 @@ function blankState(): ClientState {
 
 // How long Sign out waits for the journal to revoke this device before signing out locally anyway.
 const SIGN_OUT_REVOKE_TIMEOUT_MS = 3000;
+// How long Sign out waits for a change to Coordinator auto-approval that is still saving.
+const SIGN_OUT_SAVE_TIMEOUT_MS = 3000;
+// Shown on the sign-in page when Sign out could not wait long enough for auto-approval to go off.
+const SIGN_OUT_UNSAVED_OFF =
+    "You are signed out, but turning Coordinator auto-approval off was not saved. It may still be on: sign in and check Settings.";
 
 function storedSession(): Session | undefined {
     try {
@@ -795,6 +800,8 @@ export class MatronJournalClient {
     // latest pick even when an earlier request is slow. Auto-approval is a safety control, so it has
     // a queue of its own: no other setting can delay turning it off.
     private settingsWrites = emptySettingsWrites();
+    // The newest change to auto-approval while it is still saving, for Sign out to wait on.
+    private spawnApprovalSave: { off: boolean; saved: Promise<boolean> } | undefined;
     // The settings as the journal last confirmed them (GET, PATCH answer, frame or hello): what a
     // failed save goes back to, rather than an earlier optimistic value that may never have landed.
     private settingsConfirmed: UserSettings | undefined;
@@ -1104,15 +1111,45 @@ export class MatronJournalClient {
      * Sign out from Settings. The journal is told first, so the token stops working everywhere
      * and not just in this browser (revoking your own device is the journal's logout). That call
      * is best effort: offline, or a slow journal, must not keep the user signed in.
+     *
+     * A change to Coordinator auto-approval that is still saving goes first: once the token is
+     * revoked the journal refuses it, and a switch the user turned off would stay on. The wait is
+     * bounded like the revoke, and the sign-in page says so when the "off" did not get saved.
      */
     public async signOut(): Promise<void> {
+        const unsavedOff = await this.spawnApprovalOffUnsaved();
         const api = this.api;
         const deviceId = this.state.session?.deviceId;
         if (api && deviceId !== undefined) {
             const revoke = api.revokeDevice(deviceId).catch(() => undefined);
             await Promise.race([revoke, new Promise((resolve) => setTimeout(resolve, SIGN_OUT_REVOKE_TIMEOUT_MS))]);
         }
-        await this.logout();
+        await this.logout(unsavedOff ? SIGN_OUT_UNSAVED_OFF : undefined);
+    }
+
+    /**
+     * Waits, for at most SIGN_OUT_SAVE_TIMEOUT_MS, until no change to Coordinator auto-approval is
+     * still saving. True when the newest one turned it off and was not saved in that time.
+     */
+    private async spawnApprovalOffUnsaved(): Promise<boolean> {
+        let timer: number | undefined;
+        const timeout = new Promise<undefined>((resolve) => {
+            timer = window.setTimeout(() => resolve(undefined), SIGN_OUT_SAVE_TIMEOUT_MS);
+        });
+        try {
+            let save = this.spawnApprovalSave;
+            while (save) {
+                const saved = await Promise.race([save.saved, timeout]);
+                if (saved === undefined) return save.off;
+                // A newer change made while this one saved decides instead.
+                const newer = this.spawnApprovalSave;
+                if (!newer || newer === save) return save.off && !saved;
+                save = newer;
+            }
+            return false;
+        } finally {
+            window.clearTimeout(timer);
+        }
     }
 
     public async logout(message?: string): Promise<void> {
@@ -1150,6 +1187,7 @@ export class MatronJournalClient {
         this.coordinatorConsentWrite = Promise.resolve();
         this.coordinatorTransferWrite = Promise.resolve();
         this.settingsWrites = emptySettingsWrites();
+        this.spawnApprovalSave = undefined;
         this.coordinatorConsentPending = 0;
         this.coordinatorTransferPending = 0;
         resetSessionStops();
@@ -3384,6 +3422,19 @@ export class MatronJournalClient {
             return api.patchSettings(change);
         });
         this.settingsWrites[queue] = write.catch(() => undefined);
+        if (spawnApproval) {
+            const save = {
+                off: change.auto_approve_coordinator_spawns === false,
+                saved: write.then(
+                    () => true,
+                    () => false,
+                ),
+            };
+            this.spawnApprovalSave = save;
+            void save.saved.then(() => {
+                if (this.spawnApprovalSave === save) this.spawnApprovalSave = undefined;
+            });
+        }
         const ours = (key: keyof UserSettings, i: number): boolean => this.settingsKeyGen[key] === picked[i];
         try {
             const settings = parseUserSettings(await write);
