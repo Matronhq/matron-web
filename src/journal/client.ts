@@ -807,6 +807,8 @@ export class MatronJournalClient {
      */
     private approvalSwitchSaves = new Map<ApprovalSwitch, ApprovalSwitchSave>();
     private signingOut?: Promise<void>;
+    /** True while `logout` runs: the session counter has moved but `this.api` is still set. */
+    private loggingOut = false;
     private approvalRereads = new Map<ApprovalSwitchRead, { api: JournalApi; again: boolean }>();
     // One per request that turns an approval switch on, until it is answered. The end of the
     // session aborts them: an "on" still on its way must not land after the next session's "off".
@@ -1129,9 +1131,13 @@ export class MatronJournalClient {
      */
     public signOut(): Promise<void> {
         // A second call while the first still waits joins it, so the session is ended once.
-        this.signingOut ??= this.signOutOnce().finally(() => {
-            this.signingOut = undefined;
-        });
+        // `logout` drops it: a later session's Sign out must not join one from the session before.
+        if (!this.signingOut) {
+            const mine: Promise<void> = this.signOutOnce().finally(() => {
+                if (this.signingOut === mine) this.signingOut = undefined;
+            });
+            this.signingOut = mine;
+        }
         return this.signingOut;
     }
 
@@ -1147,8 +1153,9 @@ export class MatronJournalClient {
     /** The prompt's "Try again": turn the unsaved switches off again, then sign out as before. */
     public async retrySignOut(): Promise<void> {
         for (const key of this.state.signOutUnsaved ?? []) {
-            // One that is still saving is only waited for again.
-            if (this.approvalSwitchSaving(key)) continue;
+            // One that is still saving is only waited for again, and one that was saved after all
+            // (the answer came once the prompt was up) needs nothing more.
+            if (this.approvalSwitchSaving(key) || this.approvalSwitchSaves.get(key)?.result) continue;
             // Sent even if the switch shows off by now: the journal may still have it on.
             if (key === "consent") void this.setCoordinatorConsent(false, true);
             else if (key === "transfers") void this.setCoordinatorTransferConsent(false, true);
@@ -1164,8 +1171,9 @@ export class MatronJournalClient {
 
     /** The prompt's "Sign out anyway": the sign-in page then says what may still be on. */
     public async signOutAnyway(): Promise<void> {
-        const unsaved = this.state.signOutUnsaved;
-        await this.endSession(unsaved?.length ? signOutUnsavedWarning(unsaved) : undefined);
+        // Without the ones that were saved after all, once the prompt was up.
+        const unsaved = (this.state.signOutUnsaved ?? []).filter((key) => !this.approvalSwitchSaves.get(key)?.result);
+        await this.endSession(unsaved.length ? signOutUnsavedWarning(unsaved) : undefined);
     }
 
     private async endSession(message?: string): Promise<void> {
@@ -1220,7 +1228,8 @@ export class MatronJournalClient {
     /**
      * Sends a change to an approval switch, unless the session it was made in has ended while it
      * waited its turn (undefined then). `logout` only clears `this.api` after the local database is
-     * wiped, so the session counter is what says the session is over.
+     * wiped, so the session counter is what says the session is over. A change made during that
+     * wipe already carries the new count, so `loggingOut` and the api are checked as well.
      *
      * Turning a switch off is still sent after the session ended, as a best effort: once the
      * device is revoked the journal refuses it, which is why Sign out waits for these saves first
@@ -1240,7 +1249,7 @@ export class MatronJournalClient {
         send: (signal?: AbortSignal) => Promise<T>,
         read: ApprovalSwitchRead,
     ): Promise<T | undefined> {
-        if (on && this.sessionGen !== gen) return undefined;
+        if (on && (this.sessionGen !== gen || this.loggingOut || this.api !== api)) return undefined;
         const request = on ? new AbortController() : undefined;
         if (request) this.approvalOnRequests.add(request);
         try {
@@ -1313,6 +1322,8 @@ export class MatronJournalClient {
 
     public async logout(message?: string): Promise<void> {
         this.sessionGen += 1;
+        this.loggingOut = true;
+        this.signingOut = undefined;
         for (const request of this.approvalOnRequests) request.abort();
         this.approvalOnRequests.clear();
         for (const controller of this.inFlightUploads.values()) controller.abort();
@@ -1339,6 +1350,7 @@ export class MatronJournalClient {
         this.database?.close();
         this.database = undefined;
         this.api = undefined;
+        this.loggingOut = false;
         window.clearTimeout(this.passkeyTimer);
         this.passkeyTimer = undefined;
         this.passkeyUser = undefined;

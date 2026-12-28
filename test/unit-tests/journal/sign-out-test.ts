@@ -881,6 +881,84 @@ describe("Sign out", () => {
             expect(reads).toHaveBeenCalledTimes(2);
         });
 
+        it("Try again does not send an off again that was saved after the prompt came up", async () => {
+            const client = await signedInWithSwitches(true);
+            const { calls, answers } = held("patchSettings");
+            const revoke = revoked();
+            jest.useFakeTimers();
+
+            void client.patchUserSettings(OFF);
+            const done = client.signOut();
+            await jest.advanceTimersByTimeAsync(3000);
+            await done;
+            expect(client.getSnapshot().signOutUnsaved).toEqual(["spawnApproval"]);
+            answers[0].resolve({ notices: true, ...OFF });
+            await jest.advanceTimersByTimeAsync(0);
+
+            await client.retrySignOut();
+
+            expect(calls).toHaveBeenCalledTimes(1);
+            expect(revoke).toHaveBeenCalledTimes(1);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+        });
+
+        it("Sign out anyway does not warn about an off that was saved after the prompt came up", async () => {
+            const client = await signedInWithSwitches(true);
+            const { answers } = held("patchSettings");
+            revoked();
+            jest.useFakeTimers();
+
+            void client.patchUserSettings(OFF);
+            const done = client.signOut();
+            await jest.advanceTimersByTimeAsync(3000);
+            await done;
+            answers[0].resolve({ notices: true, ...OFF });
+            await jest.advanceTimersByTimeAsync(0);
+
+            await client.signOutAnyway();
+
+            expect(client.getSnapshot().phase).toBe("signed-out");
+            expect(client.getSnapshot().connectionError).toBeUndefined();
+        });
+
+        it("signs the next session out even when the one before was still waiting to sign out", async () => {
+            const client = await signedInWithSwitches(true);
+            held("patchSettings");
+            const revoke = revoked();
+
+            void client.patchUserSettings(OFF);
+            void client.signOut();
+            await settle();
+            await client.logout();
+            await signInAgain(client);
+            expect(client.getSnapshot().phase).toBe("signed-in");
+
+            await client.signOut();
+
+            expect(revoke).toHaveBeenCalledTimes(1);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+        });
+
+        it.each(SWITCHES)("does not send an %s on that was tapped while the session was ending", async (...row) => {
+            const [, method, send, body] = row;
+            const client = await signedInWithSwitches(true);
+            const { calls, answers } = held(method);
+            const finishWipe = heldWipe(client);
+
+            send(client, false);
+            await settle();
+            const out = client.logout();
+            await settle();
+            send(client, true);
+            await settle();
+            finishWipe();
+            await out;
+            answers[0].resolve({});
+            await settle();
+
+            expect(calls.mock.calls).toEqual([[body(false)]]);
+        });
+
         it("does not wait or ask for an off that already failed before Sign out", async () => {
             const client = await signedInWithSwitches(true);
             jest.spyOn(JournalApi.prototype, "patchSettings").mockRejectedValue(new JournalApiError("offline", 0));
