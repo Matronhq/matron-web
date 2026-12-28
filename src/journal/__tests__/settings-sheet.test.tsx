@@ -550,7 +550,11 @@ describe("Settings sheet (Mac grouped form)", () => {
                 expect(spawnToggle()?.closest("section")?.textContent).toContain("Coordinator");
                 expect(sheet()!.textContent).toContain("Auto-approve spawns and chat invites I ask for");
                 await act(async () => spawnToggle()!.click());
-                expect(patchSettings).toHaveBeenLastCalledWith({ auto_approve_coordinator_spawns: true });
+                // Turning a switch on carries a signal, so sign-out can call the request off.
+                expect(patchSettings).toHaveBeenLastCalledWith(
+                    { auto_approve_coordinator_spawns: true },
+                    expect.any(AbortSignal),
+                );
                 expect(spawnToggle()?.getAttribute("aria-checked")).toBe("true");
                 await act(async () => spawnToggle()!.click());
                 expect(patchSettings).toHaveBeenLastCalledWith({ auto_approve_coordinator_spawns: false });
@@ -713,7 +717,7 @@ describe("Settings sheet: Coordinator consent approval", () => {
         await act(async () => answers[0]({ convo_id: null, consent: false }));
         // The first answer is not the latest tap's: the switch stays where the user left it.
         expect(toggle()?.getAttribute("aria-checked")).toBe("true");
-        expect(putCoordinatorConsent).toHaveBeenLastCalledWith(true);
+        expect(putCoordinatorConsent).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
         await act(async () => answers[1]({ convo_id: null, consent: true }));
         expect(toggle()?.getAttribute("aria-checked")).toBe("true");
     });
@@ -759,7 +763,7 @@ describe("Settings sheet: Coordinator consent approval", () => {
         );
 
         await act(async () => transferToggle()!.click());
-        expect(putCoordinatorTransferConsent).toHaveBeenCalledWith(true);
+        expect(putCoordinatorTransferConsent).toHaveBeenCalledWith(true, expect.any(AbortSignal));
         expect(putCoordinatorConsent).not.toHaveBeenCalled();
         expect(transferToggle()?.getAttribute("aria-checked")).toBe("true");
         expect(toggle()?.getAttribute("aria-checked")).toBe("true");

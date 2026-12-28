@@ -27,6 +27,9 @@ type CoordinatorChooserProps = ComponentProps<
 type RoutinesSheetProps = ComponentProps<
     typeof import(/* webpackChunkName: "settings" */ "./CoordinatorSheets").RoutinesSheet
 >;
+type SignOutUnsavedProps = ComponentProps<
+    typeof import(/* webpackChunkName: "settings" */ "./SignOutPrompt").SignOutUnsavedSheet
+>;
 type ChatTasksPaneProps = ComponentProps<typeof import("./tracker/ChatTasksPane").ChatTasksPane>;
 type TrackerPaneProps = ComponentProps<typeof import("./tracker/TrackerPane").TrackerPane>;
 type TwoFactorSignInProps = ComponentProps<typeof import("./TwoFactorSignIn").TwoFactorSignIn>;
@@ -114,6 +117,11 @@ export const SettingsSheet = deferred<SettingsSheetProps>(
             onClose={props.onClose}
         />
     ),
+);
+
+export const SignOutUnsavedSheet = deferred<SignOutUnsavedProps>(
+    () => import(/* webpackChunkName: "settings" */ "./SignOutPrompt").then((module) => module.SignOutUnsavedSheet),
+    () => null,
 );
 
 export const CoordinatorChooserSheet = deferred<CoordinatorChooserProps>(
