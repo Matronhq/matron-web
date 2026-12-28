@@ -33,6 +33,7 @@ import { namedPastedFiles } from "../pasted-files";
 import { passkeyAnswers, passkeyMaySign, type PasskeyView } from "../passkeys";
 import {
     asString,
+    type Session,
     type SpawnConsentRows,
     spawnOutcomeKind,
     spawnOutcomeSnippet,
@@ -70,6 +71,7 @@ import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
 import { type CommentAuthor, commentAuthor, itemMission, itemMissionText, itemOriginLabel } from "./item-context";
 import { buildTrackerMediaCorpus, InlineBody } from "./ItemAttachments";
+import { readItemDraft, saveItemDraft } from "./offline";
 import { hidingReplacedComments } from "./replaced-comments";
 import { useWorkingLabel, WorkingIndicator } from "./working";
 
@@ -908,11 +910,14 @@ export function ItemDetail({
     passkey,
     passkeyRefusedItems,
     passkeyBusy = false,
+    session,
 }: {
     item: TrackerItem;
     comments: TrackerComment[];
     client: MatronJournalClient;
     onBack: () => void;
+    /** The signed-in session: the reply being typed is kept under it. Without one it is not kept. */
+    session?: Session;
     /** This browser's passkey for approvals, from the client's state; undefined while unknown. */
     passkey?: PasskeyView;
     /** Items the journal refused a passkey tap on: their boxes check approvals themselves. */
@@ -920,7 +925,13 @@ export function ItemDetail({
     /** A passkey step is running (the browser's prompt is up). */
     passkeyBusy?: boolean;
 }): React.ReactElement {
-    const [reply, setReply] = useState("");
+    // The reply being typed is kept per item in this browser, so a reload, a Back, or a look at
+    // another item does not lose it. It is forgotten once sent or cleared. Staged files are not kept.
+    const [reply, setReply] = useState(() => readItemDraft(session, item.id));
+    const setReplyText = (text: string): void => {
+        setReply(text);
+        saveItemDraft(session, item.id, text);
+    };
     const [staged, setStaged] = useState<StagedFile[]>([]);
     const [busy, setBusy] = useState(false);
     const [replyFailure, setReplyFailure] = useState<ReplyFailure | null>(null);
@@ -1015,7 +1026,7 @@ export function ItemDetail({
     // Any edit of the draft (text, a file added or removed) makes it a different reply from the one
     // a failure notice describes, so the notice goes; the next failed send raises a fresh one.
     const editReply = (text: string): void => {
-        setReply(text);
+        setReplyText(text);
         setReplyFailure(null);
     };
     const addFiles = (files: File[]): void => {
@@ -1159,7 +1170,7 @@ export function ItemDetail({
                     });
                     return;
                 }
-                if (comment.carriesText) setReply("");
+                if (comment.carriesText) setReplyText("");
                 forgetSent(batch);
                 setStaged((current) => current.filter((entry) => !batch.includes(entry)));
                 draftKeysRef.current.delete(draft);
@@ -1179,7 +1190,7 @@ export function ItemDetail({
         draftKeysRef.current.clear();
         attemptedRef.current = [];
         setStaged([]);
-        setReply("");
+        setReplyText("");
         setReplyFailure(null);
     };
 
@@ -1204,7 +1215,7 @@ export function ItemDetail({
             // The refs too: a send that fails before the next render must see the box as cleared.
             replyRef.current = "";
             stagedRef.current = [];
-            setReply("");
+            setReplyText("");
             setStaged([]);
             // The draft a failure notice was about is going out with the note.
             setReplyFailure(null);
@@ -1228,7 +1239,7 @@ export function ItemDetail({
             rememberAttempted(body, parts);
             stagedRef.current = [...parts, ...stagedRef.current];
             setStaged((current) => [...parts, ...current]);
-            if (body && !replyRef.current.trim()) setReply(body);
+            if (body && !replyRef.current.trim()) setReplyText(body);
         } else {
             draftKeysRef.current.delete(draft);
             const held = { entry: recording, key };

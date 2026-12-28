@@ -32,7 +32,7 @@ import {
     resetSessionStops,
     spawnConsentRowsIn,
 } from "./coordinator-consent";
-import { JournalDatabase } from "./database";
+import { JournalDatabase, type TrackerCacheEntry } from "./database";
 import {
     accountStatement,
     createPasskey,
@@ -5481,8 +5481,10 @@ export class MatronJournalClient {
             }
             this.inboxWalking = false;
             const merged = this.mergeInboxPendingWrites(accumulated);
+            this.keepForOffline("inbox", merged);
             this.patch({
                 inboxItems: merged,
+                inboxLoadedAt: Date.now(),
                 ...this.doneWithoutOpen(merged),
                 trackerLoading: false,
                 inboxError: undefined,
@@ -5494,7 +5496,16 @@ export class MatronJournalClient {
             if (this.api !== api || this.trackerInboxGen !== gen) return;
             this.inboxWalking = false;
             const message = errorMessage(error);
+            // Nothing loaded to fall back on (a first open with no connection): show the list as it
+            // was last loaded, marked with its age. Read-only in effect: every action still needs
+            // the journal and says so when it cannot reach it.
+            const kept =
+                this.state.inboxItems === undefined ? await this.keptForOffline<TrackerItem[]>("inbox") : undefined;
+            if (this.api !== api || this.trackerInboxGen !== gen) return;
             this.patch({
+                ...(kept && this.state.inboxItems === undefined
+                    ? { inboxItems: kept.value, inboxLoadedAt: kept.savedAt }
+                    : {}),
                 ...(this.trackerListTabShown() ? { trackerError: message } : {}),
                 inboxError: message,
                 trackerLoading: false,
@@ -5577,6 +5588,26 @@ export class MatronJournalClient {
         }
     }
 
+    /** Keeps a tracker load for reading with no connection. Best effort: the load already succeeded. */
+    private keepForOffline(key: string, value: unknown): void {
+        const db = this.database;
+        if (!db || typeof db.putTrackerCache !== "function") return;
+        void db.putTrackerCache(key, value).catch((error) => {
+            if (this.database === db) console.warn("matron: tracker copy not kept", error);
+        });
+    }
+
+    /** What keepForOffline last kept under `key`, or nothing (never kept, or the store is unreadable). */
+    private async keptForOffline<T>(key: string): Promise<TrackerCacheEntry<T> | undefined> {
+        const db = this.database;
+        if (!db || typeof db.trackerCache !== "function") return undefined;
+        try {
+            return await db.trackerCache<T>(key);
+        } catch {
+            return undefined;
+        }
+    }
+
     public async loadItem(id: number | string): Promise<void> {
         const api = this.api;
         if (!api) return;
@@ -5589,11 +5620,27 @@ export class MatronJournalClient {
             // Guard both API identity (logout/re-login) AND request identity: a superseded/out-of-
             // order response must never patch a newer selection's detail (F1).
             if (this.api !== api || this.trackerItemGen !== gen) return;
-            this.patch({ trackerItem: detail, trackerLoading: false, itemLoadError: undefined });
+            this.keepForOffline(`item:${detail.item.num}`, detail);
+            this.patch({
+                trackerItem: detail,
+                trackerItemLoadedAt: Date.now(),
+                trackerLoading: false,
+                itemLoadError: undefined,
+            });
         } catch (error) {
             if (this.api !== api || this.trackerItemGen !== gen) return;
             const message = errorMessage(error);
+            // With nothing loaded for this item, show its thread as it was last loaded, marked
+            // with its age (see loadInbox).
+            const key = String(id).replace(/^#/, "");
+            const shown = this.state.trackerItem;
+            const kept =
+                shown && String(shown.item.num) === key
+                    ? undefined
+                    : await this.keptForOffline<NonNullable<ClientState["trackerItem"]>>(`item:${key}`);
+            if (this.api !== api || this.trackerItemGen !== gen) return;
             this.patch({
+                ...(kept ? { trackerItem: kept.value, trackerItemLoadedAt: kept.savedAt } : {}),
                 trackerError: message,
                 // Keyed in the same "#"-free form isSelectedTrackerItem compares on, so a "#7"
                 // refetch still matches a numeric selection of 7.

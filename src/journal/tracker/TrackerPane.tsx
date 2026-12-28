@@ -28,6 +28,7 @@ import { scopeSuggestions } from "./memory-scope";
 import { MissionDetail } from "./MissionDetail";
 import { MissionsList } from "./MissionsList";
 import { ProjectPage } from "./ProjectPage";
+import { loadedAgo } from "./offline";
 import { ProjectsDashboard } from "./ProjectsDashboard";
 import { SearchPage } from "./SearchPage";
 import "../tracker.pcss";
@@ -174,7 +175,9 @@ export function TrackerPane({
                 <>
                     {selectedItemLoadFailed ? (
                         <div className="mj_TrackerStaleNotice" role="status">
-                            Couldn't refresh this item, so it may be out of date.{" "}
+                            {state.trackerItemLoadedAt === undefined
+                                ? "Couldn't refresh this item, so it may be out of date."
+                                : `Couldn't refresh this item. Showing what was loaded ${loadedAgo(state.trackerItemLoadedAt)} ago.`}{" "}
                             <button type="button" className="mj_TrackerTextButton" onClick={retryItem}>
                                 Try again
                             </button>
@@ -185,6 +188,7 @@ export function TrackerPane({
                         comments={state.trackerItem.comments}
                         client={client}
                         onBack={backFromItem}
+                        session={state.session}
                         passkey={state.passkey}
                         passkeyRefusedItems={state.passkeyRefusedItems}
                         passkeyBusy={state.passkeyBusy === true}
@@ -406,7 +410,9 @@ export function TrackerPane({
         // out of date and offer a retry; otherwise an empty list would read as current.
         const staleNotice = list.error ? (
             <div className="mj_TrackerStaleNotice" role="status">
-                Couldn't refresh {list.noun}, so {view === "inbox" ? "it" : "they"} may be out of date.{" "}
+                {view === "inbox" && state.inboxLoadedAt !== undefined
+                    ? `Couldn't refresh the inbox. Showing what was loaded ${loadedAgo(state.inboxLoadedAt)} ago.`
+                    : `Couldn't refresh ${list.noun}, so ${view === "inbox" ? "it" : "they"} may be out of date.`}{" "}
                 <button type="button" className="mj_TrackerTextButton" onClick={() => void list.reload()}>
                     Try again
                 </button>

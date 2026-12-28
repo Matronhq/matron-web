@@ -820,6 +820,10 @@ export interface ClientState {
     subChatPane?: { parentId: string; childId: string };
     missions?: Mission[];
     inboxItems?: TrackerItem[];
+    /** When the For you list on screen was loaded from the journal (it may be a kept copy). */
+    inboxLoadedAt?: number;
+    /** When the open item's thread was loaded from the journal (it may be a kept copy). */
+    trackerItemLoadedAt?: number;
     /** Batch context for For you; null when a source could not be loaded. */
     inboxPeople?: (InboxPeople & { missions: Mission[]; projects: Project[] }) | null;
     /** For you's Done tab: closed questions, decisions and notices, newest first. Undefined until

@@ -1,0 +1,243 @@
+/*
+Copyright 2026 Matron Contributors.
+
+SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-only
+Please see LICENSE files in the repository root for full details.
+*/
+
+/*
+ * What the tracker keeps in this browser: the reply being typed on each item (across a reload or a
+ * Back), and the note that says a list or thread is a kept copy and how old it is.
+ */
+
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import type { MatronJournalClient } from "../client";
+import { ItemDetail } from "../tracker/ItemDetail";
+import { loadedAgo, MAX_ITEM_DRAFT_BYTES, MAX_ITEM_DRAFTS, readItemDraft, saveItemDraft } from "../tracker/offline";
+import { TrackerPane } from "../tracker/TrackerPane";
+import type { ClientState, Session } from "../types";
+import { fakeSeen, trackerItem } from "./tracker-fixtures";
+
+const ALICE: Session = { serverUrl: "https://journal.example", token: "t", deviceId: 1, userId: 2, username: "alice" };
+const BOB: Session = { ...ALICE, userId: 3, username: "bob" };
+
+function fakeClient() {
+    return {
+        seen: fakeSeen(),
+        sessionGeneration: 1,
+        getSnapshot: jest.fn().mockReturnValue({ selectedConversationId: "c1", conversations: [] }),
+        postTrackerComment: jest.fn().mockResolvedValue({ ok: true }),
+        uploadTrackerAttachment: jest.fn(),
+        closeTrackerItem: jest.fn().mockResolvedValue(true),
+        reopenTrackerItem: jest.fn().mockResolvedValue(true),
+        closeTrackerView: jest.fn(),
+        selectConversation: jest.fn().mockResolvedValue(undefined),
+        openTrackerLink: jest.fn(),
+        openTrackerView: jest.fn(),
+        loadInbox: jest.fn().mockResolvedValue(undefined),
+        loadItem: jest.fn().mockResolvedValue(undefined),
+        loadMissions: jest.fn().mockResolvedValue(undefined),
+        loadMission: jest.fn().mockResolvedValue(undefined),
+        loadBriefing: jest.fn().mockResolvedValue(undefined),
+        loadMemories: jest.fn().mockResolvedValue(undefined),
+        loadProjects: jest.fn().mockResolvedValue(undefined),
+        loadProject: jest.fn().mockResolvedValue(undefined),
+        setInboxContextWanted: jest.fn(),
+        openTrackerItem: jest.fn(),
+        openTrackerMission: jest.fn(),
+        openTrackerProject: jest.fn(),
+    };
+}
+
+const roots = new Set<Root>();
+
+async function mount(element: React.ReactElement): Promise<{ container: HTMLDivElement; root: Root }> {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let root!: Root;
+    await act(async () => {
+        root = createRoot(container);
+        roots.add(root);
+        root.render(element);
+    });
+    return { container, root };
+}
+
+async function openItem(
+    client: ReturnType<typeof fakeClient>,
+    id: string,
+    session: Session | undefined = ALICE,
+): Promise<{ container: HTMLDivElement; root: Root }> {
+    return mount(
+        <ItemDetail
+            item={trackerItem({ id, num: 12 })}
+            comments={[]}
+            client={client as unknown as MatronJournalClient}
+            onBack={jest.fn()}
+            session={session}
+        />,
+    );
+}
+
+const input = (container: HTMLElement): HTMLTextAreaElement =>
+    container.querySelector<HTMLTextAreaElement>(".mj_TrackerComposer_input")!;
+
+async function type(container: HTMLElement, text: string): Promise<void> {
+    const textarea = input(container);
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+        setValue.call(textarea, text);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+}
+
+beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => localStorage.clear());
+
+afterEach(() => {
+    act(() => roots.forEach((root) => root.unmount()));
+    roots.clear();
+    document.body.innerHTML = "";
+    jest.restoreAllMocks();
+});
+
+describe("item reply drafts", () => {
+    it("keeps a draft per item and per account, and forgets an empty one", () => {
+        saveItemDraft(ALICE, "it_1", "first thoughts");
+        saveItemDraft(ALICE, "it_2", "another");
+
+        expect(readItemDraft(ALICE, "it_1")).toBe("first thoughts");
+        expect(readItemDraft(ALICE, "it_2")).toBe("another");
+        expect(readItemDraft(BOB, "it_1")).toBe("");
+        expect(readItemDraft(undefined, "it_1")).toBe("");
+
+        saveItemDraft(ALICE, "it_1", "   ");
+        expect(readItemDraft(ALICE, "it_1")).toBe("");
+        expect(readItemDraft(ALICE, "it_2")).toBe("another");
+    });
+
+    it("does not keep a draft too long to store, and keeps only the most recent few", () => {
+        saveItemDraft(ALICE, "it_long", "short");
+        saveItemDraft(ALICE, "it_long", "x".repeat(MAX_ITEM_DRAFT_BYTES + 1));
+        expect(readItemDraft(ALICE, "it_long")).toBe("");
+
+        for (let index = 0; index <= MAX_ITEM_DRAFTS; index += 1) saveItemDraft(ALICE, `it_${index}`, "draft", index);
+        expect(readItemDraft(ALICE, "it_0")).toBe("");
+        expect(readItemDraft(ALICE, "it_1")).toBe("draft");
+        expect(readItemDraft(ALICE, `it_${MAX_ITEM_DRAFTS}`)).toBe("draft");
+    });
+
+    it("carries on without storage", () => {
+        jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+            throw new DOMException("full", "QuotaExceededError");
+        });
+        expect(() => saveItemDraft(ALICE, "it_1", "text")).not.toThrow();
+        jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+            throw new DOMException("denied", "SecurityError");
+        });
+        expect(readItemDraft(ALICE, "it_1")).toBe("");
+    });
+
+    it("brings the typed reply back after a reload or a Back, on that item only", async () => {
+        const client = fakeClient();
+        const first = await openItem(client, "it_1");
+        await type(first.container, "half a thought");
+
+        // Back, or a reload: the box is gone and comes back.
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+        const other = await openItem(client, "it_2");
+        expect(input(other.container).value).toBe("");
+        const again = await openItem(client, "it_1");
+        expect(input(again.container).value).toBe("half a thought");
+    });
+
+    it("forgets the draft once the reply is sent", async () => {
+        const client = fakeClient();
+        const { container } = await openItem(client, "it_1");
+        await type(container, "sent now");
+        expect(readItemDraft(ALICE, "it_1")).toBe("sent now");
+
+        await act(async () => container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+
+        expect(client.postTrackerComment).toHaveBeenCalledTimes(1);
+        expect(input(container).value).toBe("");
+        expect(readItemDraft(ALICE, "it_1")).toBe("");
+    });
+
+    it("keeps the draft when the reply could not be sent", async () => {
+        const client = fakeClient();
+        client.postTrackerComment.mockResolvedValue({ ok: false, error: "Failed to fetch" });
+        const { container } = await openItem(client, "it_1");
+        await type(container, "not yet");
+
+        await act(async () => container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+
+        expect(input(container).value).toBe("not yet");
+        expect(readItemDraft(ALICE, "it_1")).toBe("not yet");
+    });
+});
+
+describe("a kept copy's age", () => {
+    it("is said in plain words", () => {
+        const now = 10 * 24 * 3_600_000;
+        expect(loadedAgo(now - 20_000, now)).toBe("less than a minute");
+        expect(loadedAgo(now - 60_000, now)).toBe("1 minute");
+        expect(loadedAgo(now - 5 * 60_000, now)).toBe("5 minutes");
+        expect(loadedAgo(now - 3_600_000, now)).toBe("1 hour");
+        expect(loadedAgo(now - 5 * 3_600_000, now)).toBe("5 hours");
+        expect(loadedAgo(now - 24 * 3_600_000, now)).toBe("1 day");
+        expect(loadedAgo(now - 3 * 24 * 3_600_000, now)).toBe("3 days");
+        // A clock that moved backwards never reads as the future.
+        expect(loadedAgo(now + 60_000, now)).toBe("less than a minute");
+    });
+
+    const paneState = (over: Partial<ClientState>): ClientState => over as unknown as ClientState;
+
+    it("is shown on a For you list that could not be refreshed", async () => {
+        const client = fakeClient();
+        const { container } = await mount(
+            <TrackerPane
+                client={client as unknown as MatronJournalClient}
+                state={paneState({
+                    trackerView: { open: true, view: "inbox" },
+                    inboxItems: [trackerItem({ num: 12, title: "Review the plan" })],
+                    inboxLoadedAt: Date.now() - 5 * 60_000,
+                    inboxError: "Failed to fetch",
+                })}
+            />,
+        );
+
+        const notice = container.querySelector(".mj_TrackerStaleNotice");
+        expect(notice?.textContent).toContain("Showing what was loaded 5 minutes ago.");
+        expect(container.textContent).toContain("Review the plan");
+        client.loadInbox.mockClear();
+        await act(async () => notice!.querySelector<HTMLButtonElement>("button")!.click());
+        expect(client.loadInbox).toHaveBeenCalledTimes(1);
+    });
+
+    it("is shown on an item thread that could not be refreshed", async () => {
+        const client = fakeClient();
+        const { container } = await mount(
+            <TrackerPane
+                client={client as unknown as MatronJournalClient}
+                state={paneState({
+                    trackerView: { open: true, view: "inbox", selectedItemId: 12 },
+                    trackerItem: { item: trackerItem({ num: 12, title: "Review the plan" }), comments: [] },
+                    trackerItemLoadedAt: Date.now() - 2 * 3_600_000,
+                    itemLoadError: { id: "12", message: "Failed to fetch" },
+                })}
+            />,
+        );
+
+        expect(container.querySelector(".mj_TrackerStaleNotice")?.textContent).toContain(
+            "Showing what was loaded 2 hours ago.",
+        );
+        expect(container.textContent).toContain("Review the plan");
+    });
+});

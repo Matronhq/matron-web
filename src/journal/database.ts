@@ -17,10 +17,22 @@ import {
     type SnapshotResponse,
 } from "./types";
 
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 // Bytes of queued attachments and voice notes, keyed by the outbox row's localId. Kept apart from
 // the outbox rows so listing the outbox never reads megabytes of media.
 const MEDIA_STORE = "outboxMedia";
+// The tracker as last loaded (the For you list and the item threads that were opened), kept so
+// they can be read with no connection. Out-of-line keys; each value is `{ savedAt, value }`.
+const TRACKER_STORE = "trackerCache";
+/** How many item threads are kept for offline reading; the oldest saved go first. */
+export const TRACKER_CACHE_ITEMS = 50;
+const TRACKER_ITEM_PREFIX = "item:";
+
+/** Something the tracker loaded, with when it was loaded. */
+export interface TrackerCacheEntry<T> {
+    savedAt: number;
+    value: T;
+}
 // Rows per expireToolLogs transaction (see there).
 const EXPIRE_CHUNK_ROWS = 500;
 const CURSOR_KEY = "cursor";
@@ -262,6 +274,7 @@ export class JournalDatabase {
                     outbox.createIndex("byConversation", "convoId", { unique: false });
                 }
                 if (!db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE);
+                if (!db.objectStoreNames.contains(TRACKER_STORE)) db.createObjectStore(TRACKER_STORE);
             };
             request.onsuccess = () => resolve(new JournalDatabase(request.result, `user:${username}`));
             request.onerror = () => reject(request.error ?? new Error("Could not open the local journal"));
@@ -470,7 +483,7 @@ export class JournalDatabase {
 
     public async reset(): Promise<void> {
         const transaction = this.database.transaction(
-            ["meta", "conversations", "events", "outbox", MEDIA_STORE],
+            ["meta", "conversations", "events", "outbox", MEDIA_STORE, TRACKER_STORE],
             "readwrite",
         );
         transaction.objectStore("meta").clear();
@@ -478,7 +491,42 @@ export class JournalDatabase {
         transaction.objectStore("events").clear();
         transaction.objectStore("outbox").clear();
         transaction.objectStore(MEDIA_STORE).clear();
+        transaction.objectStore(TRACKER_STORE).clear();
         await transactionDone(transaction);
+    }
+
+    /**
+     * Keeps something the tracker just loaded (`"inbox"`, or `"item:<number>"` for one item's
+     * thread) for reading with no connection. Only the most recently saved item threads are kept.
+     */
+    public async putTrackerCache(key: string, value: unknown, now = Date.now()): Promise<void> {
+        const transaction = this.database.transaction(TRACKER_STORE, "readwrite");
+        const store = transaction.objectStore(TRACKER_STORE);
+        store.put({ savedAt: now, value } satisfies TrackerCacheEntry<unknown>, key);
+        if (key.startsWith(TRACKER_ITEM_PREFIX)) {
+            const range = IDBKeyRange.bound(TRACKER_ITEM_PREFIX, `${TRACKER_ITEM_PREFIX}\uffff`);
+            const keys = await requestResult(store.getAllKeys(range));
+            if (keys.length > TRACKER_CACHE_ITEMS) {
+                const entries = (await requestResult(store.getAll(range))) as TrackerCacheEntry<unknown>[];
+                const oldestFirst = keys
+                    .map((entryKey, index) => ({ entryKey, savedAt: entries[index]?.savedAt ?? 0 }))
+                    .sort((a, b) => a.savedAt - b.savedAt);
+                for (const { entryKey } of oldestFirst.slice(0, keys.length - TRACKER_CACHE_ITEMS)) {
+                    store.delete(entryKey);
+                }
+            }
+        }
+        await transactionDone(transaction);
+    }
+
+    /** What putTrackerCache last kept under `key`, with when it was loaded. */
+    public async trackerCache<T>(key: string): Promise<TrackerCacheEntry<T> | undefined> {
+        const transaction = this.database.transaction(TRACKER_STORE, "readonly");
+        const entry: unknown = await requestResult(transaction.objectStore(TRACKER_STORE).get(key));
+        await transactionDone(transaction);
+        if (typeof entry !== "object" || entry === null) return undefined;
+        const { savedAt, value } = entry as Partial<TrackerCacheEntry<T>>;
+        return typeof savedAt === "number" && value !== undefined ? { savedAt, value } : undefined;
     }
 
     public async conversations(): Promise<Conversation[]> {
