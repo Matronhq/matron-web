@@ -754,6 +754,8 @@ export class MatronJournalClient {
     private inFlightUploads = new Map<string, AbortController>();
     // Outbox rows whose bytes are stored on this device (see JournalDatabase.queueMedia).
     private readonly storedMedia = new Set<string>();
+    /** False when the stored bytes could not be listed at start-up: every queued row may still have its own. */
+    private storedMediaKnown = true;
     // Attachments being written to the outbox right now: not yet safe from a reload.
     private queueWrites = 0;
     private lastCreatedAt = 0;
@@ -2389,7 +2391,12 @@ export class MatronJournalClient {
             // it takes its turn behind that.
             if (this.isStaleCommand(message)) {
                 void this.failRefusedSend(message.localId, undefined, DROPPED_COMMAND_NOTICE);
-            } else if (this.outboxFlushing || this.pumps.has(conversationId) || this.heldConvos.has(conversationId)) {
+            } else if (
+                this.outboxFlushing ||
+                this.pumps.has(conversationId) ||
+                this.heldConvos.has(conversationId) ||
+                this.savingConvos.has(conversationId)
+            ) {
                 void this.pumpConversation(conversationId);
             } else if (this.sendPendingMessage(message, connection)) {
                 this.dispatched.add(message.localId);
@@ -2419,6 +2426,9 @@ export class MatronJournalClient {
             ...(caption ? { caption } : {}),
         };
     }
+
+    /** Conversations with attachments still being read and stored, with how many such saves. */
+    private readonly savingConvos = new Map<string, number>();
 
     /** Commands typed on the current connection: the only ones that may still be sent. */
     private readonly liveCommands = new Set<string>();
@@ -2466,6 +2476,10 @@ export class MatronJournalClient {
         gen: number,
     ): Promise<"queued" | "storage-full" | "failed"> {
         this.queueWrites += 1;
+        // Until these are stored, nothing newer in their conversations may go: a message typed
+        // while a large file is still being read would otherwise leave before it.
+        const convos = [...new Set(entries.map(({ message }) => message.convoId))];
+        for (const convoId of convos) this.savingConvos.set(convoId, (this.savingConvos.get(convoId) ?? 0) + 1);
         const timers: number[] = [];
         try {
             if (typeof db.queueMedia === "function") {
@@ -2502,6 +2516,14 @@ export class MatronJournalClient {
         } finally {
             for (const timer of timers) window.clearTimeout(timer);
             this.queueWrites -= 1;
+            for (const convoId of convos) {
+                const saving = this.savingConvos.get(convoId);
+                if (saving === undefined) continue;
+                if (saving > 1) this.savingConvos.set(convoId, saving - 1);
+                else this.savingConvos.delete(convoId);
+                // Stored or not, whatever waited behind this save goes now, in order.
+                if (this.sessionGen === gen && this.database === db) void this.pumpConversation(convoId);
+            }
         }
         if (this.sessionGen !== gen || this.database !== db) return "failed";
         return "queued";
@@ -2628,7 +2650,7 @@ export class MatronJournalClient {
                     return;
                 }
                 if (isMedia && !message.blobRef) {
-                    if (!this.pendingFiles.has(localId) && !this.storedMedia.has(localId)) return;
+                    if (!this.hasQueuedBytes(localId)) return;
                     message.attachState = "uploading";
                     message.blobRef = null;
                 } else if (isMedia) {
@@ -2671,7 +2693,10 @@ export class MatronJournalClient {
                 do {
                     entry.again = false;
                     await this.runPump(convoId);
-                } while (entry.again && this.pumps.get(convoId) === entry);
+                    // A run that ended waiting to retry an upload is not hurried by a call made
+                    // meanwhile: nothing behind that upload can go before it, and its timer (or the
+                    // network coming back) starts the next run.
+                } while (entry.again && this.pumps.get(convoId) === entry && !this.uploadRetryTimers.has(convoId));
             } catch (error) {
                 console.warn("matron: outbox send deferred", error);
             } finally {
@@ -2727,6 +2752,9 @@ export class MatronJournalClient {
      * of them is sent until every one is uploaded, and none while one of them has failed.
      */
     private dispatchReady(rows: PendingMessage[], connection = this.connection): PendingMessage | undefined {
+        // An attachment made before these rows is still being stored: the pass that follows its save
+        // sends them all in order.
+        if (rows.some((row) => this.savingConvos.has(row.convoId))) return undefined;
         const live = rows.filter((row) => !this.dismissedAttachments.has(row.localId));
         const failedBatches = new Set<string>();
         for (const row of live) if (row.batch && row.attachState === "error") failedBatches.add(row.batch.id);
@@ -2790,6 +2818,7 @@ export class MatronJournalClient {
         this.heldConvos.clear();
         this.dispatched.clear();
         this.liveCommands.clear();
+        this.savingConvos.clear();
         this.storedMedia.clear();
         this.outboxFlushing = false;
     }
@@ -3573,7 +3602,14 @@ export class MatronJournalClient {
                 if (ownsLoad()) await db.putHistory(response.events);
                 // A message of ours in this page has arrived: its outbox row is done.
                 // Best effort: the page is stored either way, and the next load tries again.
-                if (ownsLoad()) await this.reconcilePersistedOwnMessages(db).catch(() => undefined);
+                if (ownsLoad()) {
+                    const cleared = await this.reconcilePersistedOwnMessages(db).catch(() => []);
+                    // This load is not the open chat's own, so nothing else redraws its unsent rows.
+                    const open = this.state.selectedConversationId;
+                    if (cleared.length > 0 && open && this.database === db) {
+                        await this.refreshSelectedConversation(open, db).catch(() => undefined);
+                    }
+                }
                 if (ownsLoad() && !this.history.get(conversationId)?.initialized) {
                     const known = this.state.conversations.find((candidate) => candidate.id === conversationId);
                     const emptyWithKnownHistory = response.events.length === 0 && (known?.last_seq ?? 0) > 0;
@@ -6642,9 +6678,13 @@ export class MatronJournalClient {
         // Attachments queued before a reload still have their bytes stored and simply carry on.
         // One without them (queued by a build that kept the bytes in memory) can never upload.
         if (typeof this.database.storedMediaIds === "function") {
+            this.storedMediaKnown = true;
             try {
                 for (const localId of await this.database.storedMediaIds()) this.storedMedia.add(localId);
             } catch (error) {
+                // Not knowing is not the same as gone: the rows are left to try their upload, which
+                // reads each one's bytes itself and fails only the ones that really have none.
+                this.storedMediaKnown = false;
                 console.warn("matron: queued attachments unreadable", error);
             }
         }
@@ -6662,7 +6702,8 @@ export class MatronJournalClient {
                     .catch(() => undefined);
                 continue;
             }
-            if (message.attachState !== "uploading" || this.storedMedia.has(message.localId)) continue;
+            if (message.attachState !== "uploading" || !this.storedMediaKnown || this.storedMedia.has(message.localId))
+                continue;
             try {
                 await this.database.addToOutbox({
                     ...message,
@@ -6773,6 +6814,7 @@ export class MatronJournalClient {
                 // Whatever was sent on the previous connection may not have arrived: the next
                 // welcome sends the outbox again, in order, before anything newer.
                 this.dispatched.clear();
+                this.flushEpoch += 1;
                 if (this.liveCommands.size > 0) {
                     this.liveCommands.clear();
                     void this.failStaleCommands();
@@ -7185,14 +7227,25 @@ export class MatronJournalClient {
         const api = this.api;
         if (!api || !db) return;
         const owns = (): boolean => this.sessionGen === gen && this.database === db;
+        // Timers and half-finished requests of the old connection go now, as they always did; what
+        // the user is looking at does not.
+        this.resetTransientSyncState();
         this.patch({ connection: "connecting", connectionError: undefined });
         // Fetched before anything is let go: while it is on its way, and if it fails, the chats and
         // messages already on screen (and stored for offline reading) stay exactly as they are.
-        const snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
+        let snapshot: SnapshotResponse;
+        try {
+            snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
+        } catch (error) {
+            // A sign-in that never got its first snapshot and is now refused has no session to keep.
+            if (owns() && this.firstSnapshotMissing && isAuthRefusal(error)) {
+                void this.logout("Your session has ended. Sign in again to continue.");
+            }
+            throw error;
+        }
         if (!owns()) return;
         // The chat may have been changed while the snapshot was on its way.
         const previousSelection = this.state.selectedConversationId;
-        this.resetTransientSyncState();
         this.patch({
             events: [],
             loadingHistory: false,
@@ -7259,16 +7312,21 @@ export class MatronJournalClient {
         }
     }
 
+    /** Counts connection state changes, so a welcome's outbox pass knows when it has been overtaken. */
+    private flushEpoch = 0;
+
     private async handleReady(hello?: JournalControlFrame): Promise<void> {
         const gen = this.sessionGen;
+        const epoch = this.flushEpoch;
         try {
-            await this.runReady(hello);
+            await this.runReady(hello, epoch);
         } finally {
-            if (this.sessionGen === gen) this.outboxFlushing = false;
+            // Only the pass of the connection that is still current ends the hold on new sends.
+            if (this.sessionGen === gen && this.flushEpoch === epoch) this.outboxFlushing = false;
         }
     }
 
-    private async runReady(hello?: JournalControlFrame): Promise<void> {
+    private async runReady(hello: JournalControlFrame | undefined, epoch: number): Promise<void> {
         // hello_ok carries the pin list on a journal with pins; its absence means an older journal.
         if (hello !== undefined) this.applyJournalPins(pinsFromContainer(hello));
         if (hello !== undefined) for (const name of SYNCED_NAMES) void this.applyHelloSynced(name, hello);
@@ -7362,7 +7420,7 @@ export class MatronJournalClient {
             this.cancelUploadRetry(convoId);
             if (this.dispatchReady(queue, connection)) void this.pumpConversation(convoId);
         }
-        this.outboxFlushing = false;
+        if (this.flushEpoch === epoch) this.outboxFlushing = false;
         this.lastViewing = undefined;
         this.sendViewing();
         if (this.state.selectedConversationId) {
@@ -7686,9 +7744,10 @@ export class MatronJournalClient {
         this.newVerdictPending.set(id, now);
     }
 
-    private async reconcilePersistedOwnMessages(database: JournalDatabase): Promise<void> {
+    private async reconcilePersistedOwnMessages(database: JournalDatabase): Promise<string[]> {
         const removed = await database.reconcilePersistedOwnMessages();
         for (const localId of removed) this.forgetOutboxRow(localId);
+        return removed;
     }
 
     private handleEphemeral(frame: JournalEphemeralFrame): void {
@@ -7873,7 +7932,7 @@ export class MatronJournalClient {
 
     /** Whether a queued attachment's bytes are still at hand, in memory or stored. */
     private hasQueuedBytes(localId: string): boolean {
-        return this.pendingFiles.has(localId) || this.storedMedia.has(localId);
+        return this.pendingFiles.has(localId) || this.storedMedia.has(localId) || !this.storedMediaKnown;
     }
 
     private ownsAttachment(owner: AttachmentOwner, localId: string): boolean {

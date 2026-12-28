@@ -212,6 +212,65 @@ describe("commands without a connection", () => {
     });
 });
 
+describe("attachments queued beside messages", () => {
+    /** A file whose bytes arrive when the test says so (jsdom's File cannot be read). */
+    function slowFile(): { file: File; arrive: () => void } {
+        let arrive: () => void = () => undefined;
+        const bytes = new Promise<ArrayBuffer>((resolve) => {
+            arrive = () => resolve(new TextEncoder().encode("abc").buffer as ArrayBuffer);
+        });
+        const file = Object.assign(new File(["abc"], "notes.txt", { type: "text/plain" }), {
+            arrayBuffer: () => bytes,
+        });
+        return { file, arrive };
+    }
+
+    it("holds a message typed while an earlier attachment is still being stored", async () => {
+        jest.spyOn(JournalApi.prototype, "uploadMedia").mockResolvedValue({
+            media_id: "m1",
+            size: 3,
+            content_type: "text/plain",
+        });
+        const client = await signedIn("online");
+        const { file, arrive } = slowFile();
+
+        const attaching = client.sendAttachment(file, "c1");
+        await settle();
+        await client.sendMessage("about that file", "c1");
+        await settle();
+        expect(sends()).toEqual([]);
+
+        arrive();
+        await attaching;
+        await settle();
+        expect(sends().map((frame) => frame.type)).toEqual(["file", "text"]);
+    });
+
+    it("leaves queued attachments to upload when their stored bytes cannot be listed at start-up", async () => {
+        const upload = jest
+            .spyOn(JournalApi.prototype, "uploadMedia")
+            .mockRejectedValue(new TypeError("Failed to fetch"));
+        const first = await signedIn("offline");
+        const { file, arrive } = slowFile();
+        arrive();
+        await first.sendAttachment(file, "c1");
+        await settle();
+
+        jest.spyOn(JournalDatabase.prototype, "storedMediaIds").mockRejectedValue(new Error("read failed"));
+        const second = newClient();
+        await internals(second).startSession(SESSION);
+        expect(await internals(second).database?.outbox()).toEqual([
+            expect.objectContaining({ filename: "notes.txt", attachState: "uploading" }),
+        ]);
+
+        upload.mockResolvedValue({ media_id: "m1", size: 3, content_type: "text/plain" });
+        connectionBecomes(second, "online");
+        await internals(second).handleReady();
+        await settle();
+        expect(sends().map((frame) => frame.type)).toEqual(["file"]);
+    });
+});
+
 describe("a first sign-in on a poor network", () => {
     it("keeps the session when the first snapshot cannot be fetched, and fetches it once connected", async () => {
         localStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
@@ -234,6 +293,24 @@ describe("a first sign-in on a poor network", () => {
         expect(callbacks.needsSnapshot?.()).toBe(false);
         expect(client.getSnapshot().conversations.map((row) => row.id)).toEqual(["c1"]);
         expect(await internals(client).database?.cursor()).toBe(5);
+    });
+
+    it("ends the session if the journal refuses the token when the deferred snapshot is fetched", async () => {
+        localStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+        globalThis.fetch = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+        const snapshot = jest
+            .spyOn(JournalApi.prototype, "snapshot")
+            .mockRejectedValue(new TypeError("Failed to fetch"));
+        const client = newClient();
+        await client.initialise();
+        expect(client.getSnapshot().phase).toBe("signed-in");
+
+        snapshot.mockRejectedValue(new JournalApiError("unauthorized", 401));
+        await expect(connectionCallbacks(client).onSnapshotRequired()).rejects.toThrow("unauthorized");
+        await settle();
+
+        expect(client.getSnapshot().phase).toBe("signed-out");
+        expect(localStorage.getItem(SESSION_KEY)).toBeNull();
     });
 
     it("gives up waiting for a first snapshot that never answers", async () => {
