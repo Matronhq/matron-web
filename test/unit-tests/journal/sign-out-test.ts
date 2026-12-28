@@ -785,9 +785,38 @@ describe("Sign out", () => {
             expect(reads).toHaveBeenCalledTimes(1);
             void client.setNoticesSetting(false);
             await settle();
+
+            // Not while that change is still saving: the read would be older than it too.
+            answerRead({});
+            await settle();
+            expect(reads).toHaveBeenCalledTimes(1);
             answers[1].reject(new JournalApiError("offline", 0));
             await settle();
+            expect(reads).toHaveBeenCalledTimes(2);
+        });
 
+        it("runs one re-read at a time when two old requests are answered together", async () => {
+            const client = await signedInWithSwitches(false);
+            const consent = held("putCoordinatorConsent", { abortable: false });
+            const transfers = held("putCoordinatorTransferConsent", { abortable: false });
+            void client.setCoordinatorConsent(true);
+            void client.setCoordinatorTransferConsent(true);
+            await settle();
+            await client.logout();
+            await signInAgain(client);
+            let answerRead: (value: unknown) => void = () => undefined;
+            const reads = jest
+                .spyOn(JournalApi.prototype, "coordinator")
+                .mockClear()
+                .mockImplementationOnce((() => new Promise((resolve) => (answerRead = resolve))) as never);
+
+            consent.answers[0].resolve({});
+            await settle();
+            transfers.answers[0].resolve({});
+            await settle();
+            expect(reads).toHaveBeenCalledTimes(1);
+
+            // The second answer came after the read was sent, so the same re-read reads once more.
             answerRead({});
             await settle();
             expect(reads).toHaveBeenCalledTimes(2);

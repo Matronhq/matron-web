@@ -807,6 +807,7 @@ export class MatronJournalClient {
      */
     private approvalSwitchSaves = new Map<ApprovalSwitch, ApprovalSwitchSave>();
     private signingOut?: Promise<void>;
+    private approvalRereads = new Map<ApprovalSwitchRead, { api: JournalApi; again: boolean }>();
     // One per request that turns an approval switch on, until it is answered. The end of the
     // session aborts them: an "on" still on its way must not land after the next session's "off".
     private approvalOnRequests = new Set<AbortController>();
@@ -1252,32 +1253,49 @@ export class MatronJournalClient {
     }
 
     /**
-     * Reads an approval switch again from the journal. A change to it that is still saving goes
-     * first, and a change made while the read was out means reading once more: a read is dropped
-     * as older than such a change, and nothing else would read again if the change then failed.
-     * For GET /settings that holds for a change to any setting.
+     * Reads an approval switch again from the journal. A change that is still saving goes first,
+     * and a change made while the read was out means reading once more: a read is dropped as older
+     * than such a change, and nothing else would read again if the change then failed. For
+     * GET /settings that holds for a change to any setting.
+     *
+     * One of these runs at a time for each read. Asked for again meanwhile, the one that is running
+     * reads once more, so two of them cannot keep dropping each other's answers.
      */
     private async rereadApprovalSwitch(read: ApprovalSwitchRead): Promise<void> {
         const api = this.api;
         if (!api) return;
+        const running = this.approvalRereads.get(read);
+        if (running?.api === api) {
+            running.again = true;
+            return;
+        }
+        const mine = { api, again: false };
+        this.approvalRereads.set(read, mine);
         const keys: ApprovalSwitch[] = read === "settings" ? ["spawnApproval"] : ["consent", "transfers"];
         const newest = (): (ApprovalSwitchSave | undefined)[] => keys.map((key) => this.approvalSwitchSaves.get(key));
-        for (;;) {
+        try {
             for (;;) {
-                const saving = keys.flatMap((key) => this.approvalSwitchSaving(key) ?? []);
-                if (!saving.length) break;
-                await Promise.all(saving);
+                for (;;) {
+                    const saving: Promise<unknown>[] = keys.flatMap((key) => this.approvalSwitchSaving(key) ?? []);
+                    const others = this.settingsWrites.other;
+                    if (read === "settings") saving.push(others);
+                    await Promise.all(saving);
+                    const quiet = read !== "settings" || this.settingsWrites.other === others;
+                    if (quiet && !keys.some((key) => this.approvalSwitchSaving(key))) break;
+                }
+                if (this.api !== api) return;
+                mine.again = false;
+                const before = newest();
+                const answered = read === "settings" ? this.loadSettings() : this.loadCoordinatorConsent();
+                // The counter moves when a settings change, or another read, drops this answer.
+                const settingsGen = this.settingsGen;
+                await answered;
+                if (this.api !== api) return;
+                const dropped = read === "settings" && this.settingsGen !== settingsGen;
+                if (!dropped && !mine.again && newest().every((save, i) => save === before[i])) return;
             }
-            if (this.api !== api) return;
-            const before = newest();
-            const answered = read === "settings" ? this.loadSettings() : this.loadCoordinatorConsent();
-            // Any settings change made while the read is out drops its answer, not only a change
-            // to this switch; the counter moves when that happens.
-            const settingsGen = this.settingsGen;
-            await answered;
-            if (this.api !== api) return;
-            const dropped = read === "settings" && this.settingsGen !== settingsGen;
-            if (!dropped && newest().every((save, i) => save === before[i])) return;
+        } finally {
+            if (this.approvalRereads.get(read) === mine) this.approvalRereads.delete(read);
         }
     }
 
