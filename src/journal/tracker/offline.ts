@@ -65,7 +65,18 @@ export function readItemDraft(session: Session | undefined, itemId: string): str
  * sent: a send that finishes late must not take away something typed since.
  */
 export function clearItemDraftIfSent(session: Session | undefined, itemId: string, sent: string): void {
-    if (readItemDraft(session, itemId).trim() === sent.trim()) saveItemDraft(session, itemId, "");
+    if (readItemDraft(session, itemId).trim() !== sent.trim()) return;
+    saveItemDraft(session, itemId, "");
+    // A reply box opened since (on the same item, showing the kept text) is told, so it does not go
+    // on offering a reply that has already gone.
+    window.dispatchEvent(new CustomEvent<ItemDraftSent>(ITEM_DRAFT_SENT, { detail: { itemId, text: sent.trim() } }));
+}
+
+/** Fired on the window when an item's kept reply is forgotten because it was sent. */
+export const ITEM_DRAFT_SENT = "matron:item-draft-sent";
+export interface ItemDraftSent {
+    itemId: string;
+    text: string;
 }
 
 /**

@@ -71,7 +71,13 @@ import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
 import { type CommentAuthor, commentAuthor, itemMission, itemMissionText, itemOriginLabel } from "./item-context";
 import { buildTrackerMediaCorpus, InlineBody } from "./ItemAttachments";
-import { clearItemDraftIfSent, readItemDraftEntry, saveItemDraft } from "./offline";
+import {
+    clearItemDraftIfSent,
+    ITEM_DRAFT_SENT,
+    type ItemDraftSent,
+    readItemDraftEntry,
+    saveItemDraft,
+} from "./offline";
 import { hidingReplacedComments } from "./replaced-comments";
 import { useWorkingLabel, WorkingIndicator } from "./working";
 
@@ -933,8 +939,20 @@ export function ItemDetail({
     /** The user changed the reply (typed, or discarded it): the box and the kept copy follow. */
     const setReplyText = (text: string): void => {
         setReply(text);
-        saveItemDraft(session, item.id, text);
+        // Text that is (again) exactly what a send went out as keeps that send's id with it.
+        const key = text.trim() ? draftKeysRef.current.get(draftOf(text.trim(), [])) : undefined;
+        saveItemDraft(session, item.id, text, { key });
     };
+    // The reply shown here was sent by an earlier instance of this box (a send that finished after
+    // a Back and a return): it has gone, so it leaves this box too.
+    useEffect(() => {
+        const onSent = (event: Event): void => {
+            const { itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
+            if (itemId === item.id && replyRef.current.trim() === text && !busyRef.current) setReply("");
+        };
+        window.addEventListener(ITEM_DRAFT_SENT, onSent);
+        return () => window.removeEventListener(ITEM_DRAFT_SENT, onSent);
+    }, [item.id]);
     // A send can finish after this box is gone (Back, another item); it must not then write over a
     // reply typed since.
     const mountedRef = useRef(true);

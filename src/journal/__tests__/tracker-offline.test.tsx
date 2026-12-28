@@ -193,6 +193,41 @@ describe("item reply drafts", () => {
         finish({ ok: true });
     });
 
+    it("keeps the id when the text is changed and changed back before a reload", async () => {
+        const client = fakeClient();
+        client.postTrackerComment.mockResolvedValueOnce({ ok: false, error: "Failed to fetch" });
+        const first = await openItem(client, "it_1");
+        await type(first.container, "same words");
+        await act(async () => first.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        await type(first.container, "same words, edited");
+        await type(first.container, "same words ");
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+
+        const again = await openItem(client, "it_1");
+        await act(async () => again.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+
+        expect(client.postTrackerComment.mock.calls[1][2]).toBe(client.postTrackerComment.mock.calls[0][2]);
+    });
+
+    it("empties a reopened box when the reply it shows turns out to have been sent", async () => {
+        const client = fakeClient();
+        let finish: (outcome: { ok: boolean }) => void = () => undefined;
+        client.postTrackerComment.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+        const first = await openItem(client, "it_1");
+        await type(first.container, "already on its way");
+        await act(async () => first.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+        const again = await openItem(client, "it_1");
+        expect(input(again.container).value).toBe("already on its way");
+
+        await act(async () => finish({ ok: true }));
+
+        expect(input(again.container).value).toBe("");
+        expect(readItemDraft(ALICE, "it_1")).toBe("");
+    });
+
     it("gives an edited reply a new id", async () => {
         const client = fakeClient();
         client.postTrackerComment.mockResolvedValueOnce({ ok: false, error: "Failed to fetch" });
