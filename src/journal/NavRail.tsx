@@ -52,7 +52,7 @@ export function NavRail({
     footer,
 }: {
     active: NavKey;
-    counts: Partial<Record<NavKey, number>>;
+    counts: Partial<Record<Exclude<NavKey, "conversations">, number>>;
     onSelect: (key: NavKey) => void;
     coordinator?: NavRailCoordinator;
     footer?: React.ReactNode;
@@ -83,7 +83,7 @@ export function NavRail({
                 </button>
             )}
             {ENTRIES.map(({ key, label, Icon }) => {
-                const count = counts[key] ?? 0;
+                const count = key === "conversations" ? 0 : (counts[key] ?? 0);
                 // The Coordinator's conversation is under Conversations, but its own entry is current.
                 const selected = key === active && !(key === "conversations" && coordinator?.selected);
                 return (
