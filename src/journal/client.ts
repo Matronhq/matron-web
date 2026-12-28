@@ -3571,6 +3571,9 @@ export class MatronJournalClient {
             try {
                 const response = await api.messages(conversationId, undefined, HISTORY_PAGE_SIZE);
                 if (ownsLoad()) await db.putHistory(response.events);
+                // A message of ours in this page has arrived: its outbox row is done.
+                // Best effort: the page is stored either way, and the next load tries again.
+                if (ownsLoad()) await this.reconcilePersistedOwnMessages(db).catch(() => undefined);
                 if (ownsLoad() && !this.history.get(conversationId)?.initialized) {
                     const known = this.state.conversations.find((candidate) => candidate.id === conversationId);
                     const emptyWithKnownHistory = response.events.length === 0 && (known?.last_seq ?? 0) > 0;
@@ -7135,13 +7138,16 @@ export class MatronJournalClient {
         const api = this.api;
         if (!api || !db) return;
         const owns = (): boolean => this.sessionGen === gen && this.database === db;
+        this.patch({ connection: "connecting", connectionError: undefined });
+        // Fetched before anything is let go: while it is on its way, and if it fails, the chats and
+        // messages already on screen (and stored for offline reading) stay exactly as they are.
+        const snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
+        if (!owns()) return;
+        // The chat may have been changed while the snapshot was on its way.
         const previousSelection = this.state.selectedConversationId;
         this.resetTransientSyncState();
         this.patch({
-            connection: "connecting",
-            connectionError: undefined,
             events: [],
-            pendingMessages: [],
             loadingHistory: false,
             hasOlderHistory: true,
             activity: undefined,
@@ -7149,8 +7155,6 @@ export class MatronJournalClient {
             textStreams: {},
             toolStreams: {},
         });
-        const snapshot = await this.snapshotWithin(api, RESYNC_SNAPSHOT_TIMEOUT_MS, "snapshot timeout");
-        if (!owns()) return;
         // The replace below wipes stored events: a history load still in flight (one that began before
         // or during the snapshot wait) must not record pagination for a page that is about to vanish.
         this.history.clear();
@@ -7176,6 +7180,8 @@ export class MatronJournalClient {
             conversations,
             ...sets,
             selectedConversationId: selectedConversation?.id,
+            // Unsent rows stay on screen through the reload unless the chat they belong to is gone.
+            ...(selectedConversation?.id === previousSelection ? {} : { pendingMessages: [] }),
             preferencesUnavailable: this.storageUnavailable(this.firstUnreadableStore()),
         });
         // A snapshot can be the first place THIS tab observes a convo's parent link (→ read-only child).

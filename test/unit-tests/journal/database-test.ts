@@ -381,6 +381,30 @@ describe("JournalDatabase", () => {
         database.close();
     });
 
+    it("clears a text row whose message is found among stored events, and leaves the others", async () => {
+        const database = await JournalDatabase.open("https://journal.example", 7, "alice");
+        await database.replaceWithSnapshot({ seq: 0, conversations: [] });
+        const text = (localId: string, createdAt: number) => ({ localId, convoId: "c1", body: localId, createdAt });
+        await database.addToOutbox(text("arrived", 1));
+        await database.addToOutbox(text("still-waiting", 2));
+        // Same id, but in another chat and from someone else: neither is this device's message.
+        await database.addToOutbox({ ...text("other-chat", 3), convoId: "c2" });
+        await database.addToOutbox(text("someone-else", 4));
+        await database.putHistory([
+            event(10, "user:alice", "text", { body: "arrived", local_id: "arrived" }),
+            event(11, "user:alice", "text", { body: "other-chat", local_id: "other-chat" }),
+            event(12, "user:bob", "text", { body: "someone-else", local_id: "someone-else" }),
+        ]);
+
+        expect(await database.reconcilePersistedOwnMessages()).toEqual(["arrived"]);
+        expect((await database.outbox()).map((row) => row.localId)).toEqual([
+            "still-waiting",
+            "other-chat",
+            "someone-else",
+        ]);
+        database.close();
+    });
+
     it("durably deletes a dismissed attachment outbox row", async () => {
         const serverUrl = "https://journal.example";
         const userId = 7;

@@ -705,7 +705,11 @@ export class JournalDatabase {
         const byConversation = transaction.objectStore("events").index("byConversation");
         const eventsByConvo = new Map<string, JournalEvent[]>();
         for (const pending of pendingMessages) {
-            if (pending.attachState !== "sending" && pending.errorKind !== "send_failed") continue;
+            // Any row can have arrived without this device hearing of it: a message, text or
+            // attachment, whose echo was lost with the connection is not echoed again when it is
+            // resent (the journal drops the duplicate), so the stored events are the only proof.
+            // An attachment with no upload yet cannot have been sent.
+            if (pending.attachState === "uploading") continue;
             let events = eventsByConvo.get(pending.convoId);
             if (!events) {
                 events = (await requestResult(byConversation.getAll(pending.convoId))) as JournalEvent[];
