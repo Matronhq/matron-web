@@ -226,6 +226,12 @@ describe("item reply drafts", () => {
 
         expect(input(again.container).value).toBe("");
         expect(readItemDraft(ALICE, "it_1")).toBe("");
+
+        // The same words typed afterwards are a new reply, under a new id.
+        await type(again.container, "already on its way");
+        await act(async () => again.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        expect(client.postTrackerComment).toHaveBeenCalledTimes(2);
+        expect(client.postTrackerComment.mock.calls[1][2]).not.toBe(client.postTrackerComment.mock.calls[0][2]);
     });
 
     it("gives an edited reply a new id", async () => {

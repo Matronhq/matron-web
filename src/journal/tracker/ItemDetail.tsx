@@ -948,7 +948,10 @@ export function ItemDetail({
     useEffect(() => {
         const onSent = (event: Event): void => {
             const { itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
-            if (itemId === item.id && replyRef.current.trim() === text && !busyRef.current) setReply("");
+            if (itemId !== item.id) return;
+            // That send is over, and so is its id: the same words typed later are a new reply.
+            draftKeysRef.current.delete(draftOf(text, []));
+            if (replyRef.current.trim() === text) setReply("");
         };
         window.addEventListener(ITEM_DRAFT_SENT, onSent);
         return () => window.removeEventListener(ITEM_DRAFT_SENT, onSent);
