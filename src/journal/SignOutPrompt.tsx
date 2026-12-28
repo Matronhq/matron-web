@@ -27,8 +27,13 @@ export function SignOutUnsavedSheet({
     const mounted = useMounted();
     const run = async (action: () => Promise<void>): Promise<void> => {
         setBusy(true);
-        await action();
-        if (mounted.current) setBusy(false);
+        try {
+            await action();
+        } catch {
+            // The prompt stays up and the user can choose again.
+        } finally {
+            if (mounted.current) setBusy(false);
+        }
     };
 
     return (

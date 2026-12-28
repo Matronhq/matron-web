@@ -733,6 +733,66 @@ describe("Sign out", () => {
             },
         );
 
+        it.each([SWITCHES[1], SWITCHES[2]])(
+            "Try again sends the %s off again even when the switch already shows off",
+            async (key, method, send, body) => {
+                const client = await signedInWithSwitches(false);
+                const { calls, answers } = held(method);
+                const revoke = revoked();
+
+                // The on is lost and the off behind it fails: the switch goes back to off, as last
+                // confirmed, while the journal may have taken the on.
+                send(client, true);
+                send(client, false);
+                const done = client.signOut();
+                await settle();
+                answers[0].reject(new JournalApiError("offline", 0));
+                await settle();
+                answers[1].reject(new JournalApiError("offline", 0));
+                await done;
+                expect(client.getSnapshot().signOutUnsaved).toEqual([key]);
+
+                const again = client.retrySignOut();
+                await settle();
+                expect(calls.mock.calls).toHaveLength(3);
+                expect(calls.mock.calls[2]).toEqual([body(false)]);
+                expect(revoke).not.toHaveBeenCalled();
+                answers[2].resolve({});
+                await again;
+
+                expect(revoke).toHaveBeenCalledTimes(1);
+                expect(client.getSnapshot().phase).toBe("signed-out");
+                expect(client.getSnapshot().connectionError).toBeUndefined();
+            },
+        );
+
+        it("reads auto-approval once more when a change to another setting came while the re-read was out", async () => {
+            const client = await signedInWithSwitches(false);
+            const { answers } = held("patchSettings", { abortable: false });
+            void client.patchUserSettings(ON);
+            await settle();
+            await client.logout();
+            await signInAgain(client);
+            await client.loadSettings();
+            let answerRead: (value: unknown) => void = () => undefined;
+            const reads = jest
+                .spyOn(JournalApi.prototype, "settings")
+                .mockClear()
+                .mockImplementationOnce((() => new Promise((resolve) => (answerRead = resolve))) as never);
+
+            answers[0].resolve({});
+            await settle();
+            expect(reads).toHaveBeenCalledTimes(1);
+            void client.setNoticesSetting(false);
+            await settle();
+            answers[1].reject(new JournalApiError("offline", 0));
+            await settle();
+
+            answerRead({});
+            await settle();
+            expect(reads).toHaveBeenCalledTimes(2);
+        });
+
         it("does not wait or ask for an off that already failed before Sign out", async () => {
             const client = await signedInWithSwitches(true);
             jest.spyOn(JournalApi.prototype, "patchSettings").mockRejectedValue(new JournalApiError("offline", 0));

@@ -82,6 +82,18 @@ describe("SignOutUnsavedSheet", () => {
         expect(client.signOutAnyway).not.toHaveBeenCalled();
     });
 
+    it("gives the buttons back when a choice fails", async () => {
+        client.signOutAnyway.mockRejectedValueOnce(new Error("storage is unavailable"));
+        await act(async () => button("sign-out-anyway").click());
+
+        expect(button("sign-out-anyway").disabled).toBe(false);
+        expect(button("sign-out-retry").disabled).toBe(false);
+        await act(async () => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        expect(client.dismissSignOutPrompt).toHaveBeenCalledTimes(1);
+    });
+
     it("Escape does nothing once Try again is under way", async () => {
         let finish: () => void = () => undefined;
         client.retrySignOut.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));

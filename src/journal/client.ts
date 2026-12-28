@@ -1148,8 +1148,9 @@ export class MatronJournalClient {
         for (const key of this.state.signOutUnsaved ?? []) {
             // One that is still saving is only waited for again.
             if (this.approvalSwitchSaving(key)) continue;
-            if (key === "consent") void this.setCoordinatorConsent(false);
-            else if (key === "transfers") void this.setCoordinatorTransferConsent(false);
+            // Sent even if the switch shows off by now: the journal may still have it on.
+            if (key === "consent") void this.setCoordinatorConsent(false, true);
+            else if (key === "transfers") void this.setCoordinatorTransferConsent(false, true);
             else void this.patchUserSettings({ auto_approve_coordinator_spawns: false });
         }
         await this.signOut();
@@ -1186,9 +1187,12 @@ export class MatronJournalClient {
         const timeout = new Promise<undefined>((resolve) => {
             timer = window.setTimeout(() => resolve(undefined), SIGN_OUT_SAVE_TIMEOUT_MS);
         });
-        // A change that failed before now was shown as failed at the time; it is not asked about.
+        // A change that failed before now was shown as failed at the time; it is not asked about,
+        // unless it is one the prompt is asking about and Try again could not send it again.
         for (const [key, save] of this.approvalSwitchSaves) {
-            if (save.result !== undefined) this.approvalSwitchSaves.delete(key);
+            if (save.result !== undefined && !this.state.signOutUnsaved?.includes(key)) {
+                this.approvalSwitchSaves.delete(key);
+            }
         }
         try {
             for (;;) {
@@ -1251,6 +1255,7 @@ export class MatronJournalClient {
      * Reads an approval switch again from the journal. A change to it that is still saving goes
      * first, and a change made while the read was out means reading once more: a read is dropped
      * as older than such a change, and nothing else would read again if the change then failed.
+     * For GET /settings that holds for a change to any setting.
      */
     private async rereadApprovalSwitch(read: ApprovalSwitchRead): Promise<void> {
         const api = this.api;
@@ -1265,9 +1270,14 @@ export class MatronJournalClient {
             }
             if (this.api !== api) return;
             const before = newest();
-            await (read === "settings" ? this.loadSettings() : this.loadCoordinatorConsent());
+            const answered = read === "settings" ? this.loadSettings() : this.loadCoordinatorConsent();
+            // Any settings change made while the read is out drops its answer, not only a change
+            // to this switch; the counter moves when that happens.
+            const settingsGen = this.settingsGen;
+            await answered;
             if (this.api !== api) return;
-            if (newest().every((save, i) => save === before[i])) return;
+            const dropped = read === "settings" && this.settingsGen !== settingsGen;
+            if (!dropped && newest().every((save, i) => save === before[i])) return;
         }
     }
 
@@ -4014,11 +4024,14 @@ export class MatronJournalClient {
      * PUT /coordinator {consent}. The switch moves at once; a failed write puts it back to the
      * journal's last known value and says why. Writes go one at a time, in tap order, so the
      * journal ends on the last tap, and only the latest write's answer moves the switch.
+     *
+     * `force` sends the value even when the switch already shows it: after a failed save the
+     * journal may hold something else than what is shown.
      */
-    public setCoordinatorConsent(enabled: boolean): Promise<void> {
+    public setCoordinatorConsent(enabled: boolean, force = false): Promise<void> {
         const api = this.api;
         const current = this.state.coordinatorConsent?.enabled;
-        if (!api || current === undefined || current === enabled) return Promise.resolve();
+        if (!api || current === undefined || (current === enabled && !force)) return Promise.resolve();
         const epoch = ++this.coordinatorConsentEpoch;
         this.patch({ coordinatorConsent: { enabled, error: undefined } });
         this.coordinatorConsentPending += 1;
@@ -4071,10 +4084,10 @@ export class MatronJournalClient {
      * PUT /coordinator {transfer_consent}: the same rules as setCoordinatorConsent, on its own
      * epoch and queue. Always a request of its own, never combined with `consent`.
      */
-    public setCoordinatorTransferConsent(enabled: boolean): Promise<void> {
+    public setCoordinatorTransferConsent(enabled: boolean, force = false): Promise<void> {
         const api = this.api;
         const current = this.state.coordinatorTransferConsent?.enabled;
-        if (!api || current === undefined || current === enabled) return Promise.resolve();
+        if (!api || current === undefined || (current === enabled && !force)) return Promise.resolve();
         const epoch = ++this.coordinatorTransferEpoch;
         this.patch({ coordinatorTransferConsent: { enabled, error: undefined } });
         this.coordinatorTransferPending += 1;
