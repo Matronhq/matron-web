@@ -655,6 +655,11 @@ export interface PendingMessage {
         | "electron_binary_unsupported";
     errorMessage?: string;
     canRetry?: boolean;
+    /**
+     * A command (`!esc`, `/stop`, ...): it acts on what is happening now, so it goes out only on the
+     * connection it was typed on and is never held for a later one.
+     */
+    command?: boolean;
     /** Set on an attachment sent together with others from one composer message. */
     batch?: AttachmentBatchTag;
 }

@@ -83,7 +83,13 @@ import {
     readCachedPins,
     writeCachedPins,
 } from "./pins";
-import { isAgentRoomTitle, isStartCommand, NEW_CONVERSATION_STALE_MS, startedSessionIntents } from "./needs-you";
+import {
+    isAgentRoomTitle,
+    isCommand,
+    isStartCommand,
+    NEW_CONVERSATION_STALE_MS,
+    startedSessionIntents,
+} from "./needs-you";
 import { SeenTracker } from "./seen-tracker";
 // Re-exported for the conversation list so the bundler inlines these modules here.
 export { observeSeenRows } from "./seen-tracker";
@@ -347,6 +353,17 @@ export const RPC_CREATE_WATCHDOG_MS = 30_000;
 // the created convo, so it never outlives the delay it describes.
 export const RPC_CREATE_STALLED_NOTICE =
     "New session is still starting — it will appear once it syncs. Refresh if it doesn't.";
+/** Shown when a command is typed with no connection: it is not kept to send later. */
+export const OFFLINE_COMMAND_NOTICE = "You're offline. Commands aren't held to send later: try again when you're back.";
+/** Shown on a command whose connection dropped before the journal confirmed it. */
+export const DROPPED_COMMAND_NOTICE =
+    "The connection dropped before this was confirmed. Send it again if you still need it.";
+
+/** The journal refused the device token: the session is over, and retrying cannot help. */
+function isAuthRefusal(error: unknown): boolean {
+    return error instanceof JournalApiError && (error.status === 401 || error.status === 403);
+}
+
 const BACKFILL_SNAPSHOT_TIMEOUT_MS = 10_000;
 // Deadline for the snapshot a sync resync waits on: a held request must reject into the connection's
 // retry ladder rather than leave sync offline until the transport gives up.
@@ -1042,7 +1059,10 @@ export class MatronJournalClient {
         try {
             await this.startSession(session);
         } catch (error) {
-            localStorage.removeItem(SESSION_KEY);
+            // Only a refused token ends the session. Any other failure (storage that would not
+            // open, a server that could not be reached) keeps it, so the next load tries again
+            // instead of asking for the password.
+            if (isAuthRefusal(error)) localStorage.removeItem(SESSION_KEY);
             this.patch({
                 phase: "signed-out",
                 session: undefined,
@@ -2329,6 +2349,16 @@ export class MatronJournalClient {
             body,
             createdAt: this.nextCreatedAt(),
         };
+        if (isCommand(body)) {
+            // A command is for now. With no connection it is refused at once and the text stays
+            // in the composer, rather than firing whenever the connection next comes back.
+            if (this.state.connection !== "online" || !connection) {
+                this.patch({ controlError: OFFLINE_COMMAND_NOTICE });
+                return false;
+            }
+            message.command = true;
+            this.liveCommands.add(message.localId);
+        }
         await db.addToOutbox(message); // the only awaited durable step
         if (!owns()) return false;
         if (isStartCommand(body)) {
@@ -2357,10 +2387,15 @@ export class MatronJournalClient {
             // Straight onto the socket, unless something made earlier in this conversation has not
             // gone yet (an attachment still uploading, or the outbox pass of a new connection): then
             // it takes its turn behind that.
-            if (this.outboxFlushing || this.pumps.has(conversationId) || this.heldConvos.has(conversationId)) {
+            if (this.isStaleCommand(message)) {
+                void this.failRefusedSend(message.localId, undefined, DROPPED_COMMAND_NOTICE);
+            } else if (this.outboxFlushing || this.pumps.has(conversationId) || this.heldConvos.has(conversationId)) {
                 void this.pumpConversation(conversationId);
             } else if (this.sendPendingMessage(message, connection)) {
                 this.dispatched.add(message.localId);
+            } else if (message.command) {
+                this.liveCommands.delete(message.localId);
+                void this.failRefusedSend(message.localId, undefined, DROPPED_COMMAND_NOTICE);
             }
         } catch (error) {
             console.warn("matron: post-send dispatch threw", error);
@@ -2383,6 +2418,35 @@ export class MatronJournalClient {
             ...(!voiceNote && file.type.startsWith("audio/") ? { asFile: true } : {}),
             ...(caption ? { caption } : {}),
         };
+    }
+
+    /** Commands typed on the current connection: the only ones that may still be sent. */
+    private readonly liveCommands = new Set<string>();
+
+    /** A command left over from a connection that has since dropped (or from before a reload). */
+    private isStaleCommand(row: PendingMessage): boolean {
+        return row.command === true && !this.liveCommands.has(row.localId);
+    }
+
+    /**
+     * The connection dropped: a command it had not confirmed may or may not have arrived, and must
+     * not go out on the next connection. Each is marked not sent, for the user to send again or
+     * discard. One that did arrive is cleared by its echo when the journal replays it.
+     */
+    private async failStaleCommands(): Promise<void> {
+        const db = this.database;
+        const gen = this.sessionGen;
+        if (!db) return;
+        try {
+            for (const row of await db.outbox()) {
+                if (this.sessionGen !== gen || this.database !== db) return;
+                if (row.attachState !== "error" && this.isStaleCommand(row)) {
+                    await this.failRefusedSend(row.localId, undefined, DROPPED_COMMAND_NOTICE);
+                }
+            }
+        } catch (error) {
+            console.warn("matron: unsent commands not marked", error);
+        }
     }
 
     /** The outbox sorts by createdAt, so two rows made in the same millisecond still keep their order. */
@@ -2549,6 +2613,13 @@ export class MatronJournalClient {
                     outbox.find((candidate) => candidate.localId === localId) ??
                     this.transientAttachmentErrors.get(localId);
                 if (!message || message.attachState !== "error") return;
+                if (message.command) {
+                    if (this.state.connection !== "online") {
+                        this.patch({ controlError: OFFLINE_COMMAND_NOTICE });
+                        return;
+                    }
+                    this.liveCommands.add(localId);
+                }
                 delete message.canRetry;
                 const isMedia = message.kind === "image" || message.kind === "file";
                 if (this.isChildConvo(message.convoId)) {
@@ -2661,6 +2732,10 @@ export class MatronJournalClient {
         for (const row of live) if (row.batch && row.attachState === "error") failedBatches.add(row.batch.id);
         for (const row of live) {
             if (row.attachState === "error") continue;
+            if (this.isStaleCommand(row)) {
+                void this.failRefusedSend(row.localId, undefined, DROPPED_COMMAND_NOTICE);
+                continue;
+            }
             if (row.kind === "image" || row.kind === "file") {
                 const batchId = row.batch?.id;
                 if (batchId && failedBatches.has(batchId)) continue;
@@ -2714,6 +2789,7 @@ export class MatronJournalClient {
         this.pumps.clear();
         this.heldConvos.clear();
         this.dispatched.clear();
+        this.liveCommands.clear();
         this.storedMedia.clear();
         this.outboxFlushing = false;
     }
@@ -5431,6 +5507,9 @@ export class MatronJournalClient {
         this.connection?.reconnectNow();
     }
 
+    /** The first snapshot of a new sign-in could not be fetched yet; the connection fetches it. */
+    private firstSnapshotMissing = false;
+
     /** Snapshot GET that aborts and rejects with `message` after `ms`. */
     private snapshotWithin(api: JournalApi, ms: number, message: string): Promise<SnapshotResponse> {
         const controller = new AbortController();
@@ -6469,13 +6548,30 @@ export class MatronJournalClient {
         let cursor = await this.database.cursor();
         const freshInstall = cursor === undefined;
         let initialSnapshot: SnapshotResponse | undefined;
+        this.firstSnapshotMissing = false;
         if (freshInstall) {
-            initialSnapshot = await this.api.snapshot();
-            await this.database.replaceWithSnapshot(initialSnapshot);
-            cursor = initialSnapshot.seq;
+            try {
+                initialSnapshot = await this.snapshotWithin(
+                    this.api,
+                    RESYNC_SNAPSHOT_TIMEOUT_MS,
+                    "The server took too long to answer.",
+                );
+            } catch (error) {
+                // A refused token ends the session. Anything else (no network, a slow or failing
+                // server) keeps it: the connection fetches the snapshot as soon as it gets through.
+                if (isAuthRefusal(error)) throw error;
+                console.warn("matron: first snapshot deferred", error);
+                this.firstSnapshotMissing = true;
+            }
+            if (initialSnapshot) {
+                await this.database.replaceWithSnapshot(initialSnapshot);
+                cursor = initialSnapshot.seq;
+            }
         }
         try {
-            if (freshInstall && initialSnapshot && typeof this.database.markBackfillDone === "function") {
+            if (this.firstSnapshotMissing) {
+                // Nothing stored yet to backfill.
+            } else if (freshInstall && initialSnapshot && typeof this.database.markBackfillDone === "function") {
                 await this.database.markBackfillDone(initialSnapshot);
             } else if (
                 typeof this.database.backfillDone === "function" &&
@@ -6504,6 +6600,18 @@ export class MatronJournalClient {
         }
         for (const message of outbox) {
             this.lastCreatedAt = Math.max(this.lastCreatedAt, message.createdAt);
+            if (message.command && message.attachState !== "error") {
+                // Typed before a reload and never confirmed: it is not sent now, long after.
+                await this.database
+                    .addToOutbox({
+                        ...message,
+                        attachState: "error",
+                        errorKind: "send_failed",
+                        errorMessage: DROPPED_COMMAND_NOTICE,
+                    })
+                    .catch(() => undefined);
+                continue;
+            }
             if (message.attachState !== "uploading" || this.storedMedia.has(message.localId)) continue;
             try {
                 await this.database.addToOutbox({
@@ -6606,6 +6714,7 @@ export class MatronJournalClient {
             onSnapshotRequired: async () => {
                 if (current()) await this.replaceSnapshot();
             },
+            needsSnapshot: () => current() && this.firstSnapshotMissing,
             onRevoked: () => {
                 if (current()) void this.logout("This device was revoked. Sign in again to continue.");
             },
@@ -6614,6 +6723,10 @@ export class MatronJournalClient {
                 // Whatever was sent on the previous connection may not have arrived: the next
                 // welcome sends the outbox again, in order, before anything newer.
                 this.dispatched.clear();
+                if (this.liveCommands.size > 0) {
+                    this.liveCommands.clear();
+                    void this.failStaleCommands();
+                }
                 this.outboxFlushing = connection === "online";
                 this.patch({ connection, connectionError: error });
             },
@@ -7045,6 +7158,7 @@ export class MatronJournalClient {
         this.patch({ loadingHistory: false });
         await db.replaceWithSnapshot(snapshot);
         if (!owns()) return;
+        this.firstSnapshotMissing = false;
         await this.reconcilePersistedOwnMessages(db);
         if (!owns()) return;
         const conversations = keepUnchangedConversations(this.state.conversations, await db.conversations());
@@ -7786,7 +7900,7 @@ export class MatronJournalClient {
      * The journal refused a send (a read-only conversation, a file where files do not go). The row
      * becomes a failed one the user can retry or discard; false when the id names no queued row.
      */
-    private async failRefusedSend(localId: string, detail?: string): Promise<boolean> {
+    private async failRefusedSend(localId: string, detail?: string, notice?: string): Promise<boolean> {
         const db = this.database;
         const gen = this.sessionGen;
         if (!db) return false;
@@ -7794,7 +7908,7 @@ export class MatronJournalClient {
         if (!message || this.sessionGen !== gen || this.database !== db) return false;
         message.attachState = "error";
         message.errorKind = "send_failed";
-        message.errorMessage = detail ? `Not sent: ${detail}.` : "The server didn't accept this.";
+        message.errorMessage = notice ?? (detail ? `Not sent: ${detail}.` : "The server didn't accept this.");
         if (!(await this.persistAttachment(message, db, gen))) return true;
         await this.refreshSelectedConversation(message.convoId, db, gen).catch(() => undefined);
         return true;

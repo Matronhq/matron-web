@@ -7493,6 +7493,15 @@ function Composer({
                 {state.connectionError && state.connectionErrorSeq !== dismissedSeq && (
                     <div className="mj_ConnectionError">
                         <span role="status">{state.connectionError}</span>
+                        {state.connection !== "online" && (
+                            <button
+                                className="mj_ConnectionError_reconnect"
+                                type="button"
+                                onClick={() => client.reconnect()}
+                            >
+                                Reconnect
+                            </button>
+                        )}
                         <button
                             className="mj_ConnectionError_dismiss"
                             type="button"
