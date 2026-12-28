@@ -950,7 +950,9 @@ export function ItemDetail({
             const { itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
             if (itemId !== item.id) return;
             // That send is over, and so is its id: the same words typed later are a new reply.
-            draftKeysRef.current.delete(draftOf(text, []));
+            // Unless this box is itself sending right now: if that is the same reply going again
+            // and it fails, a further try must still carry the id the journal already knows.
+            if (!busyRef.current) draftKeysRef.current.delete(draftOf(text, []));
             if (replyRef.current.trim() === text) setReply("");
         };
         window.addEventListener(ITEM_DRAFT_SENT, onSent);
