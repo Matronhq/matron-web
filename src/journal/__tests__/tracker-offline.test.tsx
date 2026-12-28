@@ -10,6 +10,7 @@ Please see LICENSE files in the repository root for full details.
  * Back), and the note that says a list or thread is a kept copy and how old it is.
  */
 
+import { readFileSync } from "node:fs";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -337,5 +338,13 @@ describe("a kept copy's age", () => {
             "Showing what was loaded 2 hours ago.",
         );
         expect(container.textContent).toContain("Review the plan");
+        // The note comes straight before the item's page, the pairing the stylesheet sizes so the
+        // reply box stays in view under the note.
+        const notice = container.querySelector(".mj_TrackerStaleNotice");
+        expect(notice?.parentElement?.classList.contains("mj_TrackerPane_body")).toBe(true);
+        expect(notice?.nextElementSibling?.classList.contains("mj_TrackerDetail")).toBe(true);
+        expect(readFileSync("src/journal/tracker.pcss", "utf8")).toMatch(
+            /\.mj_TrackerPane_body > \.mj_TrackerStaleNotice \+ \.mj_TrackerDetail \{\s*flex: 1 1 0;\s*height: auto;/,
+        );
     });
 });

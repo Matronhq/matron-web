@@ -758,6 +758,25 @@ describe("JournalConnection liveness check", () => {
         connection.stop();
     });
 
+    it("keeps the notice up through each attempt to reconnect, until the welcome", async () => {
+        const { cbs } = await welcomed();
+
+        jest.advanceTimersByTime(PING_INTERVAL_MS + PONG_TIMEOUT_MS);
+        expect(cbs.onState).toHaveBeenLastCalledWith("connecting", RECONNECTING_NOTICE);
+        cbs.onState.mockClear();
+
+        // The new attempt reaches a journal that never answers: the banner must not go while it waits.
+        jest.advanceTimersByTime(1);
+        const second = FakeSocket.instances[1];
+        expect(cbs.onState.mock.calls).toEqual([["connecting", RECONNECTING_NOTICE]]);
+
+        second.onopen?.();
+        await settle();
+        second.receive({ kind: "control", op: "hello_ok", seq: 0 });
+        await settle();
+        expect(cbs.onState).toHaveBeenLastCalledWith("online");
+    });
+
     it("keeps a socket that answers, and never shows the answer as an error", async () => {
         const { connection, cbs, socket } = await welcomed();
 

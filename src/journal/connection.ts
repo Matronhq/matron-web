@@ -92,6 +92,9 @@ export class JournalConnection {
     private retryAttempt = 0;
     private stopped = true;
     private welcomed = false;
+    // A loss has been announced and no welcome has come since: each attempt to reconnect repeats
+    // the notice, so the banner and its Reconnect button stay up until the connection is back.
+    private lossAnnounced = false;
     private welcomeTimer?: number;
     private pingTimer?: number;
     private pongTimer?: number;
@@ -150,6 +153,7 @@ export class JournalConnection {
 
     public stop(): void {
         this.stopped = true;
+        this.lossAnnounced = false;
         this.replacingSnapshot = false;
         this.resyncStreak = 0;
         window.clearTimeout(this.retryTimer);
@@ -396,7 +400,7 @@ export class JournalConnection {
             this.reportState("offline", "no network");
             return;
         }
-        this.callbacks.onState("connecting");
+        this.callbacks.onState("connecting", this.lossAnnounced ? RECONNECTING_NOTICE : undefined);
         const socket = new WebSocket(websocketUrl(this.serverUrl));
         this.socket = socket;
         this.welcomed = false;
@@ -562,6 +566,7 @@ export class JournalConnection {
                 this.armPing();
                 this.retryAttempt = 0;
                 this.resyncStreak = 0;
+                this.lossAnnounced = false;
                 this.callbacks.onState("online");
                 await this.callbacks.onReady(frame);
                 return;
@@ -718,6 +723,7 @@ export class JournalConnection {
             return;
         }
         console.warn("matron:connection", { state, reason });
+        this.lossAnnounced = true;
         this.callbacks.onState(state, navigator.onLine ? RECONNECTING_NOTICE : OFFLINE_NOTICE);
     }
 
