@@ -795,6 +795,65 @@ describe("Sign out", () => {
             expect(reads).toHaveBeenCalledTimes(2);
         });
 
+        it("stops reading and shows the last answer when two old auto-approval saves are answered after the next sign-in", async () => {
+            const client = await signedInWithSwitches(false);
+            const { calls, answers } = held("patchSettings", { abortable: false });
+            void client.patchUserSettings(ON);
+            void client.patchUserSettings(OFF);
+            await settle();
+            await client.logout();
+            await signInAgain(client);
+            await client.loadSettings();
+            // Every read from here on waits for the test, and is answered in the order it was sent.
+            const pending: ((value: unknown) => void)[] = [];
+            const reads = jest
+                .spyOn(JournalApi.prototype, "settings")
+                .mockClear()
+                .mockImplementation((() => new Promise((resolve) => pending.push(resolve))) as never);
+
+            answers[0].resolve({});
+            await settle();
+            expect(calls).toHaveBeenCalledTimes(2);
+            answers[1].resolve({});
+            await settle();
+            for (let i = 0; i < 10 && pending.length; i += 1) {
+                pending.shift()?.({ notices: true, auto_approve_coordinator_spawns: true });
+                await settle();
+            }
+
+            expect(pending).toHaveLength(0);
+            expect(reads.mock.calls.length).toBeLessThanOrEqual(2);
+            expect(client.getSnapshot().userSettings?.auto_approve_coordinator_spawns).toBe(true);
+        });
+
+        it("still shows a notices save that was pending when the re-read was asked for", async () => {
+            const client = await signedInWithSwitches(false);
+            const { answers } = held("patchSettings", { abortable: false });
+            void client.patchUserSettings(ON);
+            await settle();
+            await client.logout();
+            await signInAgain(client);
+            await client.loadSettings();
+            const reads = jest
+                .spyOn(JournalApi.prototype, "settings")
+                .mockClear()
+                .mockResolvedValue({ notices: false, auto_approve_coordinator_spawns: true });
+
+            void client.setNoticesSetting(false);
+            await settle();
+            answers[0].resolve({});
+            await settle();
+            expect(reads).not.toHaveBeenCalled();
+
+            answers[1].resolve({ notices: false, auto_approve_coordinator_spawns: true });
+            await settle();
+            expect(reads).toHaveBeenCalledTimes(1);
+            expect(client.getSnapshot().userSettings).toMatchObject({
+                notices: false,
+                auto_approve_coordinator_spawns: true,
+            });
+        });
+
         it("runs one re-read at a time when two old requests are answered together", async () => {
             const client = await signedInWithSwitches(false);
             const consent = held("putCoordinatorConsent", { abortable: false });

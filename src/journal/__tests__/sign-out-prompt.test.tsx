@@ -84,8 +84,11 @@ describe("SignOutUnsavedSheet", () => {
 
     it("gives the buttons back when a choice fails", async () => {
         client.signOutAnyway.mockRejectedValueOnce(new Error("storage is unavailable"));
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
         await act(async () => button("sign-out-anyway").click());
 
+        expect(warn).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
         expect(button("sign-out-anyway").disabled).toBe(false);
         expect(button("sign-out-retry").disabled).toBe(false);
         await act(async () => {

@@ -29,8 +29,9 @@ export function SignOutUnsavedSheet({
         setBusy(true);
         try {
             await action();
-        } catch {
+        } catch (error) {
             // The prompt stays up and the user can choose again.
+            console.warn("Sign out did not finish:", error);
         } finally {
             if (mounted.current) setBusy(false);
         }
