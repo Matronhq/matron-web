@@ -9,7 +9,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 
 import { JournalDatabase } from "../../../src/journal/database";
-import { type JournalEvent, TOOL_LOG_TTL_MS } from "../../../src/journal/types";
+import { type JournalEvent, type PendingMessage, TOOL_LOG_TTL_MS } from "../../../src/journal/types";
 
 function event(
     seq: number,
@@ -562,6 +562,133 @@ describe("JournalDatabase", () => {
         it("finishes on an empty store", async () => {
             const database = await JournalDatabase.open("https://journal.example", 23, "alice");
             await expect(database.expireToolLogs(Date.now(), 2)).resolves.toBeUndefined();
+            database.close();
+        });
+    });
+
+    describe("queued attachments", () => {
+        const SERVER = "https://journal.example";
+        const queued = (localId: string, extra: Partial<PendingMessage> = {}): PendingMessage => ({
+            localId,
+            convoId: "c1",
+            body: "",
+            createdAt: 1,
+            kind: "file",
+            filename: `${localId}.bin`,
+            blobRef: null,
+            attachState: "uploading",
+            ...extra,
+        });
+        const bytes = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
+        const read = async (database: JournalDatabase, localId: string): Promise<number[] | undefined> => {
+            const stored = await database.mediaBytes(localId);
+            return stored && [...new Uint8Array(stored)];
+        };
+        const snapshotWith = (...ids: string[]) => ({
+            seq: 0,
+            conversations: ids.map((id) => ({
+                id,
+                title: id,
+                session_state: "running",
+                session_outcome: null,
+                last_seq: 0,
+                unread_count: 0,
+                snippet: "",
+                created_at: 1,
+                parent_convo_id: null,
+            })),
+        });
+
+        it("keeps a queued attachment and its bytes across a reload", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.replaceWithSnapshot(snapshotWith("c1"));
+            await database.queueMedia([{ message: queued("note", { caption: "listen" }), bytes: bytes(1, 2, 3) }]);
+            database.close();
+
+            const reopened = await JournalDatabase.open(SERVER, 7, "alice");
+            expect(await reopened.outbox("c1")).toEqual([queued("note", { caption: "listen" })]);
+            expect(await read(reopened, "note")).toEqual([1, 2, 3]);
+            expect(await reopened.storedMediaIds()).toEqual(new Set(["note"]));
+            reopened.close();
+        });
+
+        it("stores a batch whole or not at all", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            const unstorable = (() => undefined) as unknown as ArrayBuffer;
+
+            await expect(
+                database.queueMedia([
+                    { message: queued("a"), bytes: bytes(1) },
+                    { message: queued("b"), bytes: unstorable },
+                ]),
+            ).rejects.toBeDefined();
+
+            expect(await database.outbox()).toEqual([]);
+            expect(await database.storedMediaIds()).toEqual(new Set());
+            database.close();
+        });
+
+        it("drops the bytes, and only the bytes, once the upload has an id", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.queueMedia([{ message: queued("note"), bytes: bytes(1) }]);
+
+            await database.markMediaUploaded(queued("note", { blobRef: "media-1", attachState: "sending" }));
+
+            expect(await database.outbox()).toEqual([queued("note", { blobRef: "media-1", attachState: "sending" })]);
+            expect(await database.mediaBytes("note")).toBeUndefined();
+            database.close();
+        });
+
+        it("removes the bytes with the row: on its own echo, on discard, with its conversation and at sign-out", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.replaceWithSnapshot(snapshotWith("c1", "c2"));
+            await database.queueMedia([
+                { message: queued("echoed", { blobRef: "media-1", attachState: "sending" }), bytes: bytes(1) },
+                { message: queued("discarded"), bytes: bytes(2) },
+                { message: queued("orphaned", { convoId: "c2" }), bytes: bytes(3) },
+                { message: queued("kept"), bytes: bytes(4) },
+            ]);
+
+            await database.reconcileOwnMessage(
+                event(1, "user:alice", "file", { local_id: "echoed", blob_ref: "media-1" }),
+            );
+            await database.deleteOutboxRow("discarded");
+            // A resync that no longer lists the conversation takes its queued rows with it.
+            await database.replaceWithSnapshot(snapshotWith("c1"));
+
+            expect((await database.outbox()).map((message) => message.localId)).toEqual(["kept"]);
+            expect(await database.storedMediaIds()).toEqual(new Set(["kept"]));
+
+            await database.reset();
+            expect(await database.storedMediaIds()).toEqual(new Set());
+            database.close();
+        });
+
+        it("opens a store made before attachments were queued, keeping its outbox", async () => {
+            // The first version of the store: no place for attachment bytes.
+            const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+                const request = indexedDB.open(`matron-journal:${SERVER}:9`, 1);
+                request.onupgradeneeded = () => {
+                    const db = request.result;
+                    db.createObjectStore("meta");
+                    db.createObjectStore("conversations", { keyPath: "id" });
+                    const events = db.createObjectStore("events", { keyPath: ["convo_id", "seq"] });
+                    events.createIndex("byConversation", "convo_id", { unique: false });
+                    const outbox = db.createObjectStore("outbox", { keyPath: "localId" });
+                    outbox.createIndex("byConversation", "convoId", { unique: false });
+                };
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            const write = legacy.transaction("outbox", "readwrite");
+            write.objectStore("outbox").put({ localId: "typed", convoId: "c1", body: "hello", createdAt: 1 });
+            await new Promise<void>((resolve) => (write.oncomplete = () => resolve()));
+            legacy.close();
+
+            const database = await JournalDatabase.open(SERVER, 9, "alice");
+            expect(await database.outbox()).toEqual([{ localId: "typed", convoId: "c1", body: "hello", createdAt: 1 }]);
+            await database.queueMedia([{ message: queued("note"), bytes: bytes(5) }]);
+            expect(await read(database, "note")).toEqual([5]);
             database.close();
         });
     });

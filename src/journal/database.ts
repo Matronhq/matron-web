@@ -17,7 +17,10 @@ import {
     type SnapshotResponse,
 } from "./types";
 
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
+// Bytes of queued attachments and voice notes, keyed by the outbox row's localId. Kept apart from
+// the outbox rows so listing the outbox never reads megabytes of media.
+const MEDIA_STORE = "outboxMedia";
 // Rows per expireToolLogs transaction (see there).
 const EXPIRE_CHUNK_ROWS = 500;
 const CURSOR_KEY = "cursor";
@@ -258,6 +261,7 @@ export class JournalDatabase {
                     const outbox = db.createObjectStore("outbox", { keyPath: "localId" });
                     outbox.createIndex("byConversation", "convoId", { unique: false });
                 }
+                if (!db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE);
             };
             request.onsuccess = () => resolve(new JournalDatabase(request.result, `user:${username}`));
             request.onerror = () => reject(request.error ?? new Error("Could not open the local journal"));
@@ -382,7 +386,10 @@ export class JournalDatabase {
 
     public async replaceWithSnapshot(snapshot: SnapshotResponse): Promise<void> {
         validateSnapshotRows(snapshot);
-        const transaction = this.database.transaction(["meta", "conversations", "events", "outbox"], "readwrite");
+        const transaction = this.database.transaction(
+            ["meta", "conversations", "events", "outbox", MEDIA_STORE],
+            "readwrite",
+        );
         const conversations = transaction.objectStore("conversations");
         const existingParents = new Map(
             ((await requestResult(conversations.getAll())) as Conversation[]).map((conversation) => {
@@ -396,7 +403,9 @@ export class JournalDatabase {
         const outbox = transaction.objectStore("outbox");
         const pendingMessages = (await requestResult(outbox.getAll())) as PendingMessage[];
         for (const message of pendingMessages) {
-            if (!validConversationIds.has(message.convoId)) outbox.delete(message.localId);
+            if (validConversationIds.has(message.convoId)) continue;
+            outbox.delete(message.localId);
+            transaction.objectStore(MEDIA_STORE).delete(message.localId);
         }
         for (const summary of snapshot.conversations) {
             let incomingParent = coerceParentId(summary.parent_convo_id);
@@ -460,11 +469,15 @@ export class JournalDatabase {
     }
 
     public async reset(): Promise<void> {
-        const transaction = this.database.transaction(["meta", "conversations", "events", "outbox"], "readwrite");
+        const transaction = this.database.transaction(
+            ["meta", "conversations", "events", "outbox", MEDIA_STORE],
+            "readwrite",
+        );
         transaction.objectStore("meta").clear();
         transaction.objectStore("conversations").clear();
         transaction.objectStore("events").clear();
         transaction.objectStore("outbox").clear();
+        transaction.objectStore(MEDIA_STORE).clear();
         await transactionDone(transaction);
     }
 
@@ -586,17 +599,74 @@ export class JournalDatabase {
         await transactionDone(transaction);
     }
 
-    public async deleteOutboxRow(localId: string): Promise<void> {
-        const transaction = this.database.transaction("outbox", "readwrite");
-        transaction.objectStore("outbox").delete(localId);
+    /**
+     * Queues attachments with their bytes, all in one transaction: a multi-file send is stored
+     * whole or not at all. Rejects (a full disk shows up here as a QuotaExceededError) without
+     * leaving any of it behind.
+     */
+    public async queueMedia(entries: { message: PendingMessage; bytes: ArrayBuffer }[]): Promise<void> {
+        if (entries.length === 0) return;
+        const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
+        const done = transactionDone(transaction);
+        try {
+            for (const { message, bytes } of entries) {
+                transaction.objectStore(MEDIA_STORE).put(bytes, message.localId);
+                transaction.objectStore("outbox").put(message);
+            }
+        } catch (error) {
+            // A put can throw synchronously (bytes that cannot be cloned): drop what was written.
+            done.catch(() => undefined);
+            try {
+                transaction.abort();
+            } catch {
+                // Already aborting.
+            }
+            throw error;
+        }
+        await done;
+    }
+
+    /** The stored bytes of a queued attachment; undefined once uploaded, or for a row queued without. */
+    public async mediaBytes(localId: string): Promise<ArrayBuffer | undefined> {
+        const transaction = this.database.transaction(MEDIA_STORE, "readonly");
+        const value: unknown = await requestResult(transaction.objectStore(MEDIA_STORE).get(localId));
         await transactionDone(transaction);
+        // Not `instanceof`: the bytes come back from a structured clone, which may be another realm's.
+        return typeof (value as ArrayBuffer | undefined)?.byteLength === "number" ? (value as ArrayBuffer) : undefined;
+    }
+
+    /** Which queued attachments still have their bytes stored here. */
+    public async storedMediaIds(): Promise<Set<string>> {
+        const transaction = this.database.transaction(MEDIA_STORE, "readonly");
+        const keys = await requestResult(transaction.objectStore(MEDIA_STORE).getAllKeys());
+        await transactionDone(transaction);
+        return new Set(keys.filter((key): key is string => typeof key === "string"));
+    }
+
+    /**
+     * Saves an attachment row and, in the same transaction, drops its stored bytes: used once the
+     * upload has an id on the server, after which only the row is needed to finish the send.
+     */
+    public async markMediaUploaded(message: PendingMessage): Promise<void> {
+        const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
+        transaction.objectStore("outbox").put(message);
+        transaction.objectStore(MEDIA_STORE).delete(message.localId);
+        await transactionDone(transaction);
+    }
+
+    public async deleteOutboxRow(localId: string): Promise<void> {
+        await this.deleteOutboxRows([localId]);
     }
 
     public async deleteOutboxRows(localIds: string[]): Promise<void> {
         if (localIds.length === 0) return;
-        const transaction = this.database.transaction("outbox", "readwrite");
+        const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
         const outbox = transaction.objectStore("outbox");
-        for (const localId of localIds) outbox.delete(localId);
+        const media = transaction.objectStore(MEDIA_STORE);
+        for (const localId of localIds) {
+            outbox.delete(localId);
+            media.delete(localId);
+        }
         await transactionDone(transaction);
     }
 
@@ -613,17 +683,20 @@ export class JournalDatabase {
     public async reconcileOwnMessage(event: JournalEvent): Promise<string | null> {
         const localId = typeof event.payload.local_id === "string" ? event.payload.local_id : undefined;
         if (!localId) return null;
-        const transaction = this.database.transaction("outbox", "readwrite");
+        const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
         const outbox = transaction.objectStore("outbox");
         const pending = (await requestResult(outbox.get(localId))) as PendingMessage | undefined;
         const matchesPending = pending ? matchesOwnPendingMessage(event, pending, this.ownSender) : false;
-        if (matchesPending) outbox.delete(localId);
+        if (matchesPending) {
+            outbox.delete(localId);
+            transaction.objectStore(MEDIA_STORE).delete(localId);
+        }
         await transactionDone(transaction);
         return matchesPending ? localId : null;
     }
 
     public async reconcilePersistedOwnMessages(): Promise<string[]> {
-        const transaction = this.database.transaction(["events", "outbox"], "readwrite");
+        const transaction = this.database.transaction(["events", "outbox", MEDIA_STORE], "readwrite");
         const outbox = transaction.objectStore("outbox");
         const pendingMessages = (await requestResult(outbox.getAll())) as PendingMessage[];
         const removed: string[] = [];
@@ -640,6 +713,7 @@ export class JournalDatabase {
             }
             if (!events.some((event) => matchesOwnPendingMessage(event, pending, this.ownSender))) continue;
             outbox.delete(pending.localId);
+            transaction.objectStore(MEDIA_STORE).delete(pending.localId);
             removed.push(pending.localId);
         }
         await transactionDone(transaction);
