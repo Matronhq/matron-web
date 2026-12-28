@@ -959,6 +959,42 @@ describe("Sign out", () => {
             expect(calls.mock.calls).toEqual([[body(false)]]);
         });
 
+        it("joins the sign-out that is already ending the session when asked again during the wipe", async () => {
+            const client = await signedInWithSwitches(true);
+            const revoke = revoked();
+            const finishWipe = heldWipe(client);
+
+            const first = client.signOut();
+            await settle();
+            const second = client.signOut();
+            await settle();
+            finishWipe();
+            await Promise.all([first, second]);
+
+            expect(revoke).toHaveBeenCalledTimes(1);
+            expect(client.getSnapshot().phase).toBe("signed-out");
+        });
+
+        it.each(SWITCHES)("sends an %s on in the next session after a logout that failed", async (...row) => {
+            const [, method, send, body] = row;
+            const client = await signedInWithSwitches(false);
+            const { calls } = held(method);
+            const seen = (client as unknown as { seen: { reset(): void } }).seen;
+            const reset = jest.spyOn(seen, "reset").mockImplementationOnce(() => {
+                throw new Error("storage is unavailable");
+            });
+            await expect(client.logout()).rejects.toThrow("storage is unavailable");
+            reset.mockRestore();
+            await signInAgain(client);
+            await client.loadSettings();
+            await client.loadCoordinatorConsent();
+
+            send(client, true);
+            await settle();
+
+            expect(calls.mock.calls).toEqual([[body(true), expect.any(AbortSignal)]]);
+        });
+
         it("does not wait or ask for an off that already failed before Sign out", async () => {
             const client = await signedInWithSwitches(true);
             jest.spyOn(JournalApi.prototype, "patchSettings").mockRejectedValue(new JournalApiError("offline", 0));

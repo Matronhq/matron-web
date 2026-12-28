@@ -1323,7 +1323,6 @@ export class MatronJournalClient {
     public async logout(message?: string): Promise<void> {
         this.sessionGen += 1;
         this.loggingOut = true;
-        this.signingOut = undefined;
         for (const request of this.approvalOnRequests) request.abort();
         this.approvalOnRequests.clear();
         for (const controller of this.inFlightUploads.values()) controller.abort();
@@ -1351,6 +1350,8 @@ export class MatronJournalClient {
         this.database = undefined;
         this.api = undefined;
         this.loggingOut = false;
+        // Only now: until the session is gone, another Sign out joins the one that is ending it.
+        this.signingOut = undefined;
         window.clearTimeout(this.passkeyTimer);
         this.passkeyTimer = undefined;
         this.passkeyUser = undefined;
@@ -6335,6 +6336,8 @@ export class MatronJournalClient {
 
     private async startSession(session: Session): Promise<void> {
         this.sessionGen += 1;
+        // In case a logout before this one failed part of the way.
+        this.loggingOut = false;
         this.pinImportStarted = false;
         this.stagedPins = null;
         for (const name of SYNCED_NAMES) this.onJournal[name] = readSince(name, session) !== undefined;
