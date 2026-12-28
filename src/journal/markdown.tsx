@@ -463,6 +463,13 @@ function fencedCodeSource(node: ExtraProps["node"], source: string): string | un
     return closing.test(closingLine) ? body.slice(0, closingLineStart) : body;
 }
 
+/** Drops every line break at the end; scans back once, so a long run of blank lines stays cheap. */
+function withoutTrailingLineBreaks(text: string): string {
+    let end = text.length;
+    while (end > 0 && (text[end - 1] === "\n" || text[end - 1] === "\r")) end--;
+    return text.slice(0, end);
+}
+
 function CodeBlock({ node, source, children, ...props }: CodeBlockProps): React.ReactElement {
     const raw = fencedCodeSource(node, source) ?? (node ? toString(node) : "");
     const language = fenceLanguage(node, source);
@@ -490,7 +497,7 @@ function CodeBlock({ node, source, children, ...props }: CodeBlockProps): React.
         clearCopyTimer();
         // A fence's source ends in a line break that isn't part of the code: pasted into an address
         // bar or a shell it becomes a stray %0A or runs the command.
-        const copied = await copyText(raw.replace(/[\r\n]+$/, ""));
+        const copied = await copyText(withoutTrailingLineBreaks(raw));
         if (!mountedRef.current || operation !== copyOperationRef.current) return;
         setCopyLabel(copied ? "copied" : "copy failed");
         clearCopyTimer();
