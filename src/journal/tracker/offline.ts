@@ -19,6 +19,8 @@ export const MAX_ITEM_DRAFTS = 50;
 interface StoredDraft {
     text: string;
     at: number;
+    /** The id a send of exactly this text went out under, while its outcome is not known. */
+    key?: string;
 }
 
 function draftPrefix(session: Session): string {
@@ -30,28 +32,53 @@ function parseDraft(raw: string | null): StoredDraft | undefined {
     try {
         const parsed: unknown = JSON.parse(raw);
         if (typeof parsed !== "object" || parsed === null) return undefined;
-        const { text, at } = parsed as Partial<StoredDraft>;
-        return typeof text === "string" && typeof at === "number" ? { text, at } : undefined;
+        const { text, at, key } = parsed as Partial<StoredDraft>;
+        if (typeof text !== "string" || typeof at !== "number") return undefined;
+        return typeof key === "string" ? { text, at, key } : { text, at };
     } catch {
         return undefined;
     }
 }
 
+/**
+ * The reply last typed on an item and not sent ("" for none, or with storage unavailable), with
+ * the id it was sent under if a send of it was started and never seen to finish: sending that
+ * same text again must reuse the id, so a reply that did arrive is not posted twice.
+ */
+export function readItemDraftEntry(session: Session | undefined, itemId: string): { text: string; key?: string } {
+    if (!session) return { text: "" };
+    try {
+        const stored = parseDraft(localStorage.getItem(draftPrefix(session) + itemId));
+        return stored ? { text: stored.text, ...(stored.key ? { key: stored.key } : {}) } : { text: "" };
+    } catch {
+        return { text: "" };
+    }
+}
+
 /** The reply last typed on an item and not sent, or "" (none, or storage is unavailable). */
 export function readItemDraft(session: Session | undefined, itemId: string): string {
-    if (!session) return "";
-    try {
-        return parseDraft(localStorage.getItem(draftPrefix(session) + itemId))?.text ?? "";
-    } catch {
-        return "";
-    }
+    return readItemDraftEntry(session, itemId).text;
+}
+
+/**
+ * Forgets an item's kept reply once it has been sent, but only if it is still the text that was
+ * sent: a send that finishes late must not take away something typed since.
+ */
+export function clearItemDraftIfSent(session: Session | undefined, itemId: string, sent: string): void {
+    if (readItemDraft(session, itemId).trim() === sent.trim()) saveItemDraft(session, itemId, "");
 }
 
 /**
  * Keeps the reply being typed on an item; an empty one (sent, or cleared) is forgotten. Best
  * effort: with storage full or unavailable the text simply lives in the box as it always did.
  */
-export function saveItemDraft(session: Session | undefined, itemId: string, text: string, now = Date.now()): void {
+export function saveItemDraft(
+    session: Session | undefined,
+    itemId: string,
+    text: string,
+    extra: { now?: number; key?: string } = {},
+): void {
+    const { now = Date.now(), key } = extra;
     if (!session) return;
     const prefix = draftPrefix(session);
     try {
@@ -59,7 +86,8 @@ export function saveItemDraft(session: Session | undefined, itemId: string, text
             localStorage.removeItem(prefix + itemId);
             return;
         }
-        localStorage.setItem(prefix + itemId, JSON.stringify({ text, at: now } satisfies StoredDraft));
+        const stored: StoredDraft = key ? { text, at: now, key } : { text, at: now };
+        localStorage.setItem(prefix + itemId, JSON.stringify(stored));
         const kept: { key: string; at: number }[] = [];
         for (let index = 0; index < localStorage.length; index += 1) {
             const key = localStorage.key(index);

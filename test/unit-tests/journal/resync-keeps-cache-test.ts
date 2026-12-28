@@ -51,6 +51,9 @@ interface ClientInternals {
     handleReady(): Promise<void>;
     database?: JournalDatabase;
     connection?: JournalConnection;
+    history: Map<string, { initialized: boolean }>;
+    scheduleRead(conversationId: string, upToSeq: number, delay?: number): void;
+    readHighWater: Map<string, number>;
 }
 
 function internals(client: MatronJournalClient): ClientInternals {
@@ -113,6 +116,21 @@ describe("reloading the journal from a snapshot", () => {
         expect((await database?.events("c1"))?.map((event) => event.payload.body)).toEqual(["before"]);
         expect(await database?.cursor()).toBe(5);
         expect((await database?.outbox())?.map((row) => row.body)).toEqual(["typed while away"]);
+        // The open chat still knows which pages it has loaded, so "Load earlier" carries on from them.
+        expect(internals(client).history.get("c1")?.initialized).toBe(true);
+    });
+
+    it("keeps a read made while the snapshot is on its way", async () => {
+        let arrive: (value: { seq: number; conversations: Omit<Conversation, "read_up_to_seq">[] }) => void = () => {};
+        snapshot.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+        const reloading = connectionCallbacks(client).onSnapshotRequired();
+        await settle();
+
+        internals(client).scheduleRead("c1", 5, 60_000);
+        arrive({ seq: 900, conversations: [conversation("c1", 900)] });
+        await reloading;
+
+        expect(internals(client).readHighWater.get("c1")).toBe(5);
     });
 
     it("shows the old chat until the new snapshot is in, then swaps to it with unsent rows kept", async () => {

@@ -353,6 +353,12 @@ export const RPC_CREATE_WATCHDOG_MS = 30_000;
 // the created convo, so it never outlives the delay it describes.
 export const RPC_CREATE_STALLED_NOTICE =
     "New session is still starting — it will appear once it syncs. Refresh if it doesn't.";
+/** The For you list as kept for reading with no connection. */
+interface KeptInbox {
+    items: TrackerItem[];
+    truncated: boolean;
+}
+
 /** Shown when a command is typed with no connection: it is not kept to send later. */
 export const OFFLINE_COMMAND_NOTICE = "You're offline. Commands aren't held to send later: try again when you're back.";
 /** Shown on a command whose connection dropped before the journal confirmed it. */
@@ -2478,6 +2484,7 @@ export class MatronJournalClient {
         this.queueWrites += 1;
         // Until these are stored, nothing newer in their conversations may go: a message typed
         // while a large file is still being read would otherwise leave before it.
+        const saveGen = this.sessionGen;
         const convos = [...new Set(entries.map(({ message }) => message.convoId))];
         for (const convoId of convos) this.savingConvos.set(convoId, (this.savingConvos.get(convoId) ?? 0) + 1);
         const timers: number[] = [];
@@ -2516,13 +2523,16 @@ export class MatronJournalClient {
         } finally {
             for (const timer of timers) window.clearTimeout(timer);
             this.queueWrites -= 1;
-            for (const convoId of convos) {
+            // A save that outlived its session leaves the next session's holds alone (a session
+            // change starts them afresh).
+            const current = this.sessionGen === saveGen;
+            for (const convoId of current ? convos : []) {
                 const saving = this.savingConvos.get(convoId);
                 if (saving === undefined) continue;
                 if (saving > 1) this.savingConvos.set(convoId, saving - 1);
                 else this.savingConvos.delete(convoId);
                 // Stored or not, whatever waited behind this save goes now, in order.
-                if (this.sessionGen === gen && this.database === db) void this.pumpConversation(convoId);
+                if (this.database === db) void this.pumpConversation(convoId);
             }
         }
         if (this.sessionGen !== gen || this.database !== db) return "failed";
@@ -3606,7 +3616,7 @@ export class MatronJournalClient {
                     const cleared = await this.reconcilePersistedOwnMessages(db).catch(() => []);
                     // This load is not the open chat's own, so nothing else redraws its unsent rows.
                     const open = this.state.selectedConversationId;
-                    if (cleared.length > 0 && open && this.database === db) {
+                    if (cleared.length > 0 && open && ownsLoad()) {
                         await this.refreshSelectedConversation(open, db).catch(() => undefined);
                     }
                 }
@@ -5517,7 +5527,7 @@ export class MatronJournalClient {
             }
             this.inboxWalking = false;
             const merged = this.mergeInboxPendingWrites(accumulated);
-            this.keepForOffline("inbox", merged);
+            this.keepForOffline("inbox", { items: merged, truncated } satisfies KeptInbox);
             this.patch({
                 inboxItems: merged,
                 inboxLoadedAt: Date.now(),
@@ -5536,11 +5546,16 @@ export class MatronJournalClient {
             // was last loaded, marked with its age. Read-only in effect: every action still needs
             // the journal and says so when it cannot reach it.
             const kept =
-                this.state.inboxItems === undefined ? await this.keptForOffline<TrackerItem[]>("inbox") : undefined;
+                this.state.inboxItems === undefined ? await this.keptForOffline<KeptInbox>("inbox") : undefined;
             if (this.api !== api || this.trackerInboxGen !== gen) return;
             this.patch({
-                ...(kept && this.state.inboxItems === undefined
-                    ? { inboxItems: kept.value, inboxLoadedAt: kept.savedAt }
+                ...(kept && Array.isArray(kept.value.items) && this.state.inboxItems === undefined
+                    ? {
+                          inboxItems: kept.value.items,
+                          inboxLoadedAt: kept.savedAt,
+                          // A list that was cut short when it was loaded still is.
+                          inboxTruncated: kept.value.truncated === true,
+                      }
                     : {}),
                 ...(this.trackerListTabShown() ? { trackerError: message } : {}),
                 inboxError: message,
@@ -7228,8 +7243,8 @@ export class MatronJournalClient {
         if (!api || !db) return;
         const owns = (): boolean => this.sessionGen === gen && this.database === db;
         // Timers and half-finished requests of the old connection go now, as they always did; what
-        // the user is looking at does not.
-        this.resetTransientSyncState();
+        // the user is looking at, and what the open chats have loaded, does not.
+        this.resetTransientSyncState(true);
         this.patch({ connection: "connecting", connectionError: undefined });
         // Fetched before anything is let go: while it is on its way, and if it fails, the chats and
         // messages already on screen (and stored for offline reading) stay exactly as they are.
@@ -7246,6 +7261,7 @@ export class MatronJournalClient {
         if (!owns()) return;
         // The chat may have been changed while the snapshot was on its way.
         const previousSelection = this.state.selectedConversationId;
+        this.resetChatLiveState();
         this.patch({
             events: [],
             loadingHistory: false,
@@ -8069,7 +8085,12 @@ export class MatronJournalClient {
         this.historyError = undefined;
     }
 
-    private resetTransientSyncState(): void {
+    /**
+     * `keepChat` leaves what the open chats show and know (loaded history pages, activity, live
+     * streams) for the caller to let go with resetChatLiveState once it has something to replace
+     * them with.
+     */
+    private resetTransientSyncState(keepChat = false): void {
         this.clearRpcCreateWatchdog();
         // Abort an in-flight message search and bump the guard so any late result is ignored —
         // covers logout and the snapshot/session transition that also call this. Clear the section
@@ -8117,6 +8138,11 @@ export class MatronJournalClient {
         this.readHighWater.clear();
         this.ackTimer = undefined;
         this.pendingAck = 0;
+        if (!keepChat) this.resetChatLiveState();
+    }
+
+    /** Forgets the loaded history pages and the live activity and streams of every chat. */
+    private resetChatLiveState(): void {
         this.historyError = undefined;
         this.history.clear();
         this.consentHistoryFetches.clear();

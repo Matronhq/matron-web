@@ -126,7 +126,8 @@ describe("item reply drafts", () => {
         saveItemDraft(ALICE, "it_long", "x".repeat(MAX_ITEM_DRAFT_BYTES + 1));
         expect(readItemDraft(ALICE, "it_long")).toBe("");
 
-        for (let index = 0; index <= MAX_ITEM_DRAFTS; index += 1) saveItemDraft(ALICE, `it_${index}`, "draft", index);
+        for (let index = 0; index <= MAX_ITEM_DRAFTS; index += 1)
+            saveItemDraft(ALICE, `it_${index}`, "draft", { now: index });
         expect(readItemDraft(ALICE, "it_0")).toBe("");
         expect(readItemDraft(ALICE, "it_1")).toBe("draft");
         expect(readItemDraft(ALICE, `it_${MAX_ITEM_DRAFTS}`)).toBe("draft");
@@ -168,6 +169,62 @@ describe("item reply drafts", () => {
         expect(client.postTrackerComment).toHaveBeenCalledTimes(1);
         expect(input(container).value).toBe("");
         expect(readItemDraft(ALICE, "it_1")).toBe("");
+    });
+
+    it("sends a reply again under the same id after a reload in the middle of sending it", async () => {
+        const client = fakeClient();
+        let finish: (outcome: { ok: boolean }) => void = () => undefined;
+        client.postTrackerComment.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+        const first = await openItem(client, "it_1");
+        await type(first.container, "did this go?");
+        await act(async () => first.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        const firstKey = client.postTrackerComment.mock.calls[0][2];
+        expect(typeof firstKey).toBe("string");
+
+        // The page is reloaded before the outcome is known: the reply is still there.
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+        const again = await openItem(client, "it_1");
+        expect(input(again.container).value).toBe("did this go?");
+
+        await act(async () => again.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        expect(client.postTrackerComment).toHaveBeenCalledTimes(2);
+        expect(client.postTrackerComment.mock.calls[1][2]).toBe(firstKey);
+        finish({ ok: true });
+    });
+
+    it("gives an edited reply a new id", async () => {
+        const client = fakeClient();
+        client.postTrackerComment.mockResolvedValueOnce({ ok: false, error: "Failed to fetch" });
+        const first = await openItem(client, "it_1");
+        await type(first.container, "first wording");
+        await act(async () => first.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+
+        const again = await openItem(client, "it_1");
+        await type(again.container, "second wording");
+        await act(async () => again.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+
+        expect(client.postTrackerComment.mock.calls[1][2]).not.toBe(client.postTrackerComment.mock.calls[0][2]);
+    });
+
+    it("does not let a send that finishes late take away a reply typed since", async () => {
+        const client = fakeClient();
+        let finish: (outcome: { ok: boolean }) => void = () => undefined;
+        client.postTrackerComment.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+        const first = await openItem(client, "it_1");
+        await type(first.container, "the first reply");
+        await act(async () => first.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        await act(async () => first.root.unmount());
+        roots.delete(first.root);
+
+        const again = await openItem(client, "it_1");
+        await type(again.container, "something newer");
+        await act(async () => finish({ ok: true }));
+
+        expect(readItemDraft(ALICE, "it_1")).toBe("something newer");
+        expect(input(again.container).value).toBe("something newer");
     });
 
     it("keeps the draft when the reply could not be sent", async () => {

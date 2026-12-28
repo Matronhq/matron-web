@@ -100,6 +100,28 @@ describe("the tracker with no connection", () => {
         expect(offline.getSnapshot()).toMatchObject({ inboxItems: [], inboxError: undefined });
     });
 
+    it("still says a kept list was cut short", async () => {
+        // More pages than the client will walk: the list it keeps is partial, and says so.
+        let page = 0;
+        items.mockImplementation(async () => ({
+            items: [trackerItem({ id: `it_${++page}`, num: page })],
+            next_cursor: "more",
+        }));
+        const online = await start();
+        await online.loadInbox();
+        await settle();
+        expect(online.getSnapshot().inboxTruncated).toBe(true);
+        internals(online).database?.close();
+        clients.length = 0;
+
+        items.mockRejectedValue(OFFLINE);
+        const offline = await start();
+        await offline.loadInbox();
+
+        expect(offline.getSnapshot().inboxItems).toHaveLength(page);
+        expect(offline.getSnapshot().inboxTruncated).toBe(true);
+    });
+
     it("says the list failed to load when it was never loaded on this device", async () => {
         items.mockRejectedValue(OFFLINE);
         const client = await start();
