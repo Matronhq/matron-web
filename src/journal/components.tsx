@@ -174,7 +174,7 @@ import {
     messageTimeHasDate,
     roomSenderLabel,
 } from "./room-sender";
-import { notificationsFor, unreadTotal as countUnread } from "./notifications";
+import { notificationsFor } from "./notifications";
 import { ConvoNotifyBell, OverflowRoomsAndNotify, RoomsControl } from "./ChatHeaderRooms";
 import { useDismissablePopover, useHeaderMenu } from "./use-dismissable-popover";
 import { useFocusTrap } from "./use-focus-trap";
@@ -1970,12 +1970,10 @@ function ConversationListView({
         [client, openAtElement, listenForLongPressScroll, cancelLongPress],
     );
 
-    // Nav rail: which section is current, and the unread total it badges (archived rows excluded;
-    // a row marked unread by hand counts once, like its own badge dot).
+    // Nav rail: which section is current.
     const navActive: NavKey = state.trackerView?.open
         ? NAV_KEY_FOR_VIEW[state.trackerView.view ?? "inbox"]
         : "conversations";
-    const unreadTotal = countUnread(state.conversations, state.archivedIds, state.unreadOverrideIds);
     // The For you badge: open items awaiting the user, the inbox's own "Needs you" filter.
     const needsYouTotal = (state.inboxItems ?? []).filter(needsUser).length;
     // The Projects badge: what needs the user across the missions (the Mac's Missions total).
@@ -2161,7 +2159,7 @@ function ConversationListView({
         >
             <NavRail
                 active={navActive}
-                counts={{ projects: projectsNeedsYouTotal, conversations: unreadTotal, decisions: needsYouTotal }}
+                counts={{ projects: projectsNeedsYouTotal, decisions: needsYouTotal }}
                 onSelect={(key) => {
                     setAccountOpen(false);
                     closeConversationMenu();
