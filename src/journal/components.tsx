@@ -68,7 +68,13 @@ import {
 } from "./client";
 import { copyText } from "./clipboard";
 import { type DraftStore, makeDraftStore } from "./composer-drafts";
-import { isImeComposing, isSendKey, useAutoGrow, useComposerEnterKeyHint } from "./composer-input";
+import {
+    holdComposerFont,
+    isImeComposing,
+    isSendKey,
+    needsComposerMirror,
+    useComposerEnterKeyHint,
+} from "./composer-input";
 import { SentMessageHistory } from "./sent-history";
 import { chipHeadline, chipLabel, isEarlierLink, linkLine, missionSections } from "./conversation-missions";
 import { type RowContextMenu, useRowContextMenu } from "./context-menu";
@@ -7419,8 +7425,6 @@ function Composer({
         resizeAfterRecall.current = true;
     };
     const resizeAfterRecall = useRef(false);
-    // Size the box to its content for every body change: typing, a restored draft, a recalled line.
-    const textareaRef = useAutoGrow(textarea, body);
     const enterKeyHint = useComposerEnterKeyHint();
     useLayoutEffect(() => {
         if (!resizeAfterRecall.current || !textarea.current) return;
@@ -7559,13 +7563,14 @@ function Composer({
                             }}
                         />
                         <div className="mj_ComposerField" onClick={() => textarea.current?.focus()}>
-                            <div className="mj_ComposerInput">
+                            <div className="mj_ComposerInput" data-draft={needsComposerMirror ? body : undefined}>
                                 <textarea
                                     className="mj_ComposerInput_input"
-                                    ref={textareaRef}
+                                    ref={textarea}
                                     rows={1}
                                     enterKeyHint={enterKeyHint}
                                     value={body}
+                                    onFocus={holdComposerFont}
                                     onBlur={flushDraft}
                                     onChange={(event) => {
                                         const nextBody = event.target.value;

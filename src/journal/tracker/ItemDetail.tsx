@@ -24,6 +24,7 @@ import { JOURNAL_ATTACHMENTS_MAX, JOURNAL_BODY_MAX, bodyTooLongMessage } from ".
 import { BEFORE_UPDATE_RELOAD } from "../app-worker";
 import { type MatronJournalClient, type TrackerCommentOutcome, voiceNoteFile } from "../client";
 import { copyText } from "../clipboard";
+import { holdComposerFont } from "../composer-input";
 import { stopSpawnedSession } from "../coordinator-consent";
 import { ChevronLeftIcon, ClipboardIcon, CloseIcon, KebabIcon, PlusCircleIcon, SendIcon } from "../icons";
 import { parseOwnTrackerUrl } from "../link-path";
@@ -1823,6 +1824,7 @@ export function ItemDetail({
                             placeholder="Reply…"
                             value={reply}
                             disabled={busy}
+                            onFocus={holdComposerFont}
                             onChange={(event) => editReply(event.target.value)}
                             onPaste={(event) => {
                                 const files = event.clipboardData ? namedPastedFiles(event.clipboardData) : [];
