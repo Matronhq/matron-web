@@ -23,7 +23,8 @@ interface StoredDraft {
     key?: string;
 }
 
-function draftPrefix(session: Session): string {
+/** Where an account's drafts are kept: its server and user. */
+export function draftPrefix(session: Session): string {
     return `matron:item-draft:v1:${encodeURIComponent(session.serverUrl)}:${session.userId}:`;
 }
 
@@ -43,13 +44,17 @@ function parseDraft(raw: string | null): StoredDraft | undefined {
 /**
  * The reply last typed on an item and not sent ("" for none, or with storage unavailable), with
  * the id it was sent under if a send of it was started and never seen to finish: sending that
- * same text again must reuse the id, so a reply that did arrive is not posted twice.
+ * same text again must reuse the id, so a reply that did arrive is not posted twice. `at` is when
+ * it was typed.
  */
-export function readItemDraftEntry(session: Session | undefined, itemId: string): { text: string; key?: string } {
+export function readItemDraftEntry(
+    session: Session | undefined,
+    itemId: string,
+): { text: string; key?: string; at?: number } {
     if (!session) return { text: "" };
     try {
         const stored = parseDraft(localStorage.getItem(draftPrefix(session) + itemId));
-        return stored ? { text: stored.text, ...(stored.key ? { key: stored.key } : {}) } : { text: "" };
+        return stored ?? { text: "" };
     } catch {
         return { text: "" };
     }
@@ -62,19 +67,27 @@ export function readItemDraft(session: Session | undefined, itemId: string): str
 
 /**
  * Forgets an item's kept reply once it has been sent, but only if it is still the text that was
- * sent: a send that finishes late must not take away something typed since.
+ * sent: a send that finishes late must not take away something typed since, even the same words
+ * (`at` is when the text that was sent was typed).
  */
-export function clearItemDraftIfSent(session: Session | undefined, itemId: string, sent: string): void {
-    if (readItemDraft(session, itemId).trim() !== sent.trim()) return;
+export function clearItemDraftIfSent(session: Session | undefined, itemId: string, sent: string, at?: number): void {
+    const kept = readItemDraftEntry(session, itemId);
+    if (!session || kept.text.trim() !== sent.trim() || (at !== undefined && kept.at !== at)) return;
     saveItemDraft(session, itemId, "");
     // A reply box opened since (on the same item, showing the kept text) is told, so it does not go
     // on offering a reply that has already gone.
-    window.dispatchEvent(new CustomEvent<ItemDraftSent>(ITEM_DRAFT_SENT, { detail: { itemId, text: sent.trim() } }));
+    window.dispatchEvent(
+        new CustomEvent<ItemDraftSent>(ITEM_DRAFT_SENT, {
+            detail: { scope: draftPrefix(session), itemId, text: sent.trim() },
+        }),
+    );
 }
 
 /** Fired on the window when an item's kept reply is forgotten because it was sent. */
 export const ITEM_DRAFT_SENT = "matron:item-draft-sent";
 export interface ItemDraftSent {
+    /** The account it was typed under (draftPrefix): another one can have the same shared item open. */
+    scope: string;
     itemId: string;
     text: string;
 }

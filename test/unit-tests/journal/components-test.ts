@@ -4001,6 +4001,25 @@ describe("attachment composer", () => {
             },
         );
 
+        it("says why a Cancel did not work, and still offers it once connected", async () => {
+            const client = signedInClient({ pendingMessages: [text, note] });
+            const go = (connection: "offline" | "online"): void =>
+                (client as unknown as { patch: (update: object) => void }).patch({ connection });
+            internals(client).state = { ...client.getSnapshot(), connection: "offline" };
+            jest.spyOn(client, "dismissAttachment").mockRejectedValue(new Error("disk error"));
+            rendered = await renderClient(client);
+
+            for (const cancel of rendered.container.querySelectorAll<HTMLButtonElement>(".mj_SendingLabel_cancel")) {
+                await act(async () => cancel.click());
+            }
+
+            const failed = "Discard failed: disk error";
+            expect(labels(rendered.container)).toEqual([failed, failed]);
+            await act(async () => go("online"));
+            expect(labels(rendered.container).filter((label) => label === failed)).toHaveLength(2);
+            expect(buttons(rendered.container)).toEqual(["Cancel", "Cancel"]);
+        });
+
         it("shows a message the journal refused as Failed, with Retry and Discard", async () => {
             const refused: PendingMessage = {
                 ...text,
@@ -4099,8 +4118,9 @@ describe("attachment composer", () => {
         };
         const rows = new Map([[message.localId, message]]);
         const database = {
-            deleteOutboxRow: jest.fn(async (localId: string) => {
+            discardOutboxRow: jest.fn(async (localId: string) => {
                 rows.delete(localId);
+                return message;
             }),
             events: jest.fn().mockResolvedValue([]),
             outbox: jest.fn(async () => [...rows.values()]),
@@ -4119,7 +4139,7 @@ describe("attachment composer", () => {
             await new Promise((resolve) => setTimeout(resolve, 0));
         });
 
-        expect(database.deleteOutboxRow).toHaveBeenCalledWith(message.localId);
+        expect(database.discardOutboxRow).toHaveBeenCalledWith(message.localId, expect.any(Set));
         expect(rows.has(message.localId)).toBe(false);
         expect(internals(client).pendingFiles.has(message.localId)).toBe(false);
         expect(rendered.container.querySelector(".mj_AttachmentChip")).toBeNull();

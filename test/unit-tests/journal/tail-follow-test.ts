@@ -156,6 +156,8 @@ describe("sendTick", () => {
         else delete (Blob.prototype as { arrayBuffer?: unknown }).arrayBuffer;
 
         expect(client.getSnapshot().sendTick).toBe(1);
+        // The note counts as sent once it is stored; its upload follows.
+        for (let turn = 0; turn < 20; turn++) await Promise.resolve();
         expect(state.api!.uploadMedia).toHaveBeenCalled();
     });
 

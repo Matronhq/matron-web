@@ -171,6 +171,29 @@ describe("the tracker with no connection", () => {
 });
 
 describe("the kept tracker copies", () => {
+    it("takes nothing in once sign-out has begun", async () => {
+        const client = await start();
+        const database = internals(client).database!;
+        let answer: (value: unknown) => void = () => undefined;
+        item.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        const loading = client.loadItem(12);
+        await settle();
+        let emptied: () => void = () => undefined;
+        const reset = jest.spyOn(database, "reset").mockReturnValue(new Promise((resolve) => (emptied = resolve)));
+        const put = jest.spyOn(database, "putTrackerCache");
+
+        const signingOut = client.logout();
+        for (let turn = 0; turn < 50 && reset.mock.calls.length === 0; turn++) await settle();
+        expect(reset).toHaveBeenCalled();
+        // The thread arrives while the store is being emptied.
+        answer({ item: trackerItem({ id: "it_1", num: 12 }), comments: [] });
+        await loading;
+        expect(put).not.toHaveBeenCalled();
+
+        emptied();
+        await signingOut;
+    });
+
     it("keeps the most recently loaded item threads and the list, and goes with a reset", async () => {
         const database = await JournalDatabase.open(SESSION.serverUrl, SESSION.userId, SESSION.username);
         await database.putTrackerCache("inbox", ["list"], 1);

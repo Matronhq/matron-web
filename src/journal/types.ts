@@ -660,6 +660,8 @@ export interface PendingMessage {
      * connection it was typed on and is never held for a later one.
      */
     command?: boolean;
+    /** The tab a command was typed in: the outbox is shared by every tab of the session. */
+    tab?: string;
     /** Set on an attachment sent together with others from one composer message. */
     batch?: AttachmentBatchTag;
 }

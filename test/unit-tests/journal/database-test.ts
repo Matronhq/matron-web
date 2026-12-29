@@ -420,7 +420,7 @@ describe("JournalDatabase", () => {
             errorKind: "upload_failed",
         });
 
-        await database.deleteOutboxRow("dismissed-file");
+        await database.discardOutboxRow("dismissed-file", new Set());
         database.close();
 
         const reopened = await JournalDatabase.open(serverUrl, userId, "alice");
@@ -663,6 +663,89 @@ describe("JournalDatabase", () => {
             database.close();
         });
 
+        it("keeps the batch place and caption a discard gave the row while it uploaded", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            const place = (index: number, total: number) => ({ batch: { id: "batch", index, total } });
+            const first = queued("a", { caption: "look", ...place(1, 2) });
+            const second = queued("b", { createdAt: 2, ...place(2, 2) });
+            await database.queueMedia([
+                { message: first, bytes: bytes(1) },
+                { message: second, bytes: bytes(2) },
+            ]);
+
+            expect(await database.discardOutboxRow("a", new Set())).toEqual(first);
+            // `second` is the row as it was read before the discard.
+            await database.markMediaUploaded({ ...second, blobRef: "media-2", attachState: "sending" });
+
+            expect(await database.outbox()).toEqual([
+                queued("b", { createdAt: 2, caption: "look", blobRef: "media-2", attachState: "sending" }),
+            ]);
+            database.close();
+        });
+
+        it("does not bring back a row discarded while it uploaded", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.queueMedia([{ message: queued("note"), bytes: bytes(1) }]);
+            await database.discardOutboxRow("note", new Set());
+
+            await database.markMediaUploaded(queued("note", { blobRef: "media-1" }));
+            await database.markMediaRefused(queued("note", { attachState: "error", errorKind: "upload_failed" }));
+
+            expect(await database.outbox()).toEqual([]);
+            database.close();
+        });
+
+        it("marks a failed upload, unless another tab has finished it", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.queueMedia([
+                { message: queued("refused"), bytes: bytes(1) },
+                { message: queued("elsewhere", { createdAt: 2 }), bytes: bytes(2) },
+            ]);
+            const failed: Partial<PendingMessage> = { attachState: "error", errorKind: "upload_failed" };
+            const uploaded = queued("elsewhere", { createdAt: 2, blobRef: "media-2", attachState: "sending" });
+            await database.markMediaUploaded(uploaded);
+
+            await database.markMediaRefused(queued("refused", failed));
+            await database.markMediaRefused(queued("elsewhere", { createdAt: 2, ...failed }));
+
+            expect(await database.outbox()).toEqual([queued("refused", failed), uploaded]);
+            database.close();
+        });
+
+        it("discards two files of a batch at once, leaving the third on its own with the text", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            await database.queueMedia(
+                ["a", "b", "c"].map((id, index) => ({
+                    message: queued(id, {
+                        createdAt: index + 1,
+                        batch: { id: "batch", index: index + 1, total: 3 },
+                        ...(index === 0 ? { caption: "look" } : {}),
+                    }),
+                    bytes: bytes(index),
+                })),
+            );
+
+            await Promise.all([database.discardOutboxRow("a", new Set()), database.discardOutboxRow("b", new Set())]);
+
+            expect(await database.outbox()).toEqual([queued("c", { createdAt: 3, caption: "look" })]);
+            expect(await database.storedMediaIds()).toEqual(new Set(["c"]));
+            database.close();
+        });
+
+        it("leaves the tags of a batch that has started to go", async () => {
+            const database = await JournalDatabase.open(SERVER, 7, "alice");
+            const second = queued("b", { createdAt: 2, batch: { id: "batch", index: 2, total: 2 } });
+            await database.queueMedia([
+                { message: queued("a", { batch: { id: "batch", index: 1, total: 2 } }), bytes: bytes(1) },
+                { message: second, bytes: bytes(2) },
+            ]);
+
+            await database.discardOutboxRow("a", new Set(["b"]));
+
+            expect(await database.outbox()).toEqual([second]);
+            database.close();
+        });
+
         it("removes the bytes with the row: on its own echo, on discard, with its conversation and at sign-out", async () => {
             const database = await JournalDatabase.open(SERVER, 7, "alice");
             await database.replaceWithSnapshot(snapshotWith("c1", "c2"));
@@ -676,7 +759,7 @@ describe("JournalDatabase", () => {
             await database.reconcileOwnMessage(
                 event(1, "user:alice", "file", { local_id: "echoed", blob_ref: "media-1" }),
             );
-            await database.deleteOutboxRow("discarded");
+            await database.discardOutboxRow("discarded", new Set());
             // A resync that no longer lists the conversation takes its queued rows with it.
             await database.replaceWithSnapshot(snapshotWith("c1"));
 

@@ -19,7 +19,7 @@ import {
 import { isMediaExpiredError, JournalApi, JournalApiError } from "../../../src/journal/api";
 import { JournalConnection } from "../../../src/journal/connection";
 import { sessionStopState, stopSpawnedSession } from "../../../src/journal/coordinator-consent";
-import { JournalDatabase } from "../../../src/journal/database";
+import { JournalDatabase, withoutQueuedRow } from "../../../src/journal/database";
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from "node:util";
 import {
     type BoxStatus,
@@ -81,7 +81,7 @@ interface FakeDatabase {
     mediaBytes?: (localId: string) => Promise<ArrayBuffer | undefined>;
     storedMediaIds?: () => Promise<Set<string>>;
     markMediaUploaded?: (message: PendingMessage) => Promise<void>;
-    deleteOutboxRow: (localId: string) => Promise<void>;
+    discardOutboxRow: (localId: string, sent: ReadonlySet<string>) => Promise<PendingMessage | undefined>;
     cursor: () => Promise<number | undefined>;
     applyJournal: (event: JournalEvent) => Promise<boolean>;
     reconcileOwnMessage: (event: JournalEvent) => Promise<string | null>;
@@ -164,7 +164,7 @@ function fakeDatabase(overrides: Partial<FakeDatabase> = {}): FakeDatabase {
         markLocallyRead: jest.fn().mockResolvedValue(undefined),
         conversations: jest.fn().mockResolvedValue(CONVERSATIONS),
         addToOutbox: jest.fn().mockResolvedValue(undefined),
-        deleteOutboxRow: jest.fn().mockResolvedValue(undefined),
+        discardOutboxRow: jest.fn().mockResolvedValue(undefined),
         cursor: jest.fn().mockResolvedValue(10),
         applyJournal: jest.fn().mockResolvedValue(true),
         reconcileOwnMessage: jest.fn().mockResolvedValue(null),
@@ -202,9 +202,13 @@ function attachmentDatabase(): {
             put(message);
             media.delete(message.localId);
         }),
-        deleteOutboxRow: jest.fn(async (localId: string) => {
+        discardOutboxRow: jest.fn(async (localId: string, sent: ReadonlySet<string>) => {
+            const oldestFirst = [...rows.values()].sort((left, right) => left.createdAt - right.createdAt);
+            const { gone, renumbered } = withoutQueuedRow(oldestFirst, localId, sent);
             rows.delete(localId);
             media.delete(localId);
+            renumbered.forEach(put);
+            return gone;
         }),
         // Copies, oldest first, as a read from the real store gives.
         outbox: jest.fn(async (conversationId?: string) =>
@@ -1144,7 +1148,7 @@ describe("MatronJournalClient state handling", () => {
 
         expect(send).not.toHaveBeenCalled();
         expect(database.addToOutbox).not.toHaveBeenCalled();
-        expect(database.deleteOutboxRow).toHaveBeenCalledWith(message.localId);
+        expect(database.discardOutboxRow).toHaveBeenCalledWith(message.localId, expect.any(Set));
     });
 
     it("aborts only the dismissed attachment's in-flight upload and never persists its failure", async () => {
@@ -1180,7 +1184,7 @@ describe("MatronJournalClient state handling", () => {
         await client.dismissAttachment(localId);
         await upload;
 
-        expect(database.deleteOutboxRow).toHaveBeenCalledWith(localId);
+        expect(database.discardOutboxRow).toHaveBeenCalledWith(localId, expect.any(Set));
         // The row and its stored bytes are gone, and its aborted upload saved nothing after them.
         expect(rows.size).toBe(0);
         expect(media.size).toBe(0);
@@ -1733,7 +1737,7 @@ describe("MatronJournalClient attachment send state machine", () => {
         state.api = { messages: jest.fn().mockResolvedValue({ events: [] }), uploadMedia };
         state.connection = { send };
 
-        await client.sendAttachment(fileFixture("note.webm", "audio/webm", [1, 2]), "c1", undefined, undefined, true);
+        await client.sendAttachment(fileFixture("note.webm", "audio/webm", [1, 2]), "c1");
         const localId = [...rows.keys()][0];
         expect(uploadMedia).toHaveBeenCalledTimes(1);
 
@@ -2356,7 +2360,7 @@ describe("MatronJournalClient attachment send state machine", () => {
         await client.dismissAttachment("dismissed");
 
         expect(state.pendingFiles.size).toBe(0);
-        expect(database.deleteOutboxRow).toHaveBeenCalledWith("dismissed");
+        expect(database.discardOutboxRow).toHaveBeenCalledWith("dismissed", expect.any(Set));
     });
 
     it("keeps retry bytes for a foreign attachment echo with a colliding local id", async () => {

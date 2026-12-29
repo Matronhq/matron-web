@@ -6089,11 +6089,11 @@ function PendingText({
                         </button>
                     </div>
                 </div>
-            ) : online ? (
+            ) : online && !recoveryError ? (
                 <span className="mj_SendingLabel">Sending…</span>
             ) : (
                 <span className="mj_SendingLabel" role="status">
-                    {WAITING_TO_SEND}
+                    {recoveryError ?? WAITING_TO_SEND}
                     <button
                         type="button"
                         className="mj_SendingLabel_cancel"
@@ -6135,9 +6135,9 @@ function PendingAttachment({
                 {message.caption && <span className="mj_AttachmentChip_caption">{message.caption}</span>}
                 {detail && <span className="mj_AttachmentChip_size">{detail}</span>}
             </div>
-            {message.attachState !== "error" && !online && (
+            {message.attachState !== "error" && (!online || recoveryError) && (
                 <span className="mj_AttachmentChip_status" role="status">
-                    {WAITING_TO_SEND}
+                    {recoveryError ?? WAITING_TO_SEND}
                     <button
                         type="button"
                         className="mj_SendingLabel_cancel"
@@ -7212,12 +7212,12 @@ function Composer({
 
     // A finished voice note goes to the conversation it was recorded in. The typed draft goes with
     // it as its caption, so the agent gets both in one turn — unless a text send of it is already
-    // in flight. Like the send button, the draft clears as the send starts (the promise below
-    // settles only after the upload) and comes back if the voice note couldn't be saved.
+    // in flight. Like the send button, the draft clears as the send starts and comes back if the
+    // voice note couldn't be saved; the recording is then kept for Retry or Discard.
     const onVoiceRecorded = async (
         blob: Blob,
         { contextKey: capturedConvo, sessionGen }: VoiceRecordingContext,
-    ): Promise<null> => {
+    ): Promise<string | null> => {
         const caption =
             convoIdRef.current === capturedConvo && !sendingConvos.current.has(capturedConvo)
                 ? bodyRef.current.trim()
@@ -7233,9 +7233,7 @@ function Composer({
             .catch(() => "persist-failed");
         if (outcome !== "sent" && outcome !== "persisted-terminal") {
             if (caption) restoreDraftRef.current(capturedConvo, caption);
-            voice.reportSendFailure(
-                outcome === "storage-full" ? VOICE_STORAGE_FULL : "Couldn't save the recording — try again.",
-            );
+            return outcome === "storage-full" ? VOICE_STORAGE_FULL : "Couldn't save the recording.";
         }
         return null;
     };

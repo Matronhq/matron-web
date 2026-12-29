@@ -246,6 +246,41 @@ function matchesOwnPendingMessage(event: JournalEvent, pending: PendingMessage, 
     );
 }
 
+/**
+ * Takes `localId` out of the queued `rows` (oldest first): the row it was, and the files sent
+ * together with it as they now are. See `discardOutboxRow`.
+ */
+export function withoutQueuedRow(
+    rows: PendingMessage[],
+    localId: string,
+    sent: ReadonlySet<string>,
+): { gone?: PendingMessage; renumbered: PendingMessage[] } {
+    const gone = rows.find((row) => row.localId === localId);
+    const batch = gone?.batch;
+    if (!gone || !batch) return { gone, renumbered: [] };
+    const siblings = rows.filter((row) => row !== gone && row.batch?.id === batch.id);
+    if (siblings.some((row) => sent.has(row.localId))) return { gone, renumbered: [] };
+    const renumbered = siblings.map((row, index) => {
+        const { batch: _batch, ...alone } = row;
+        const next: PendingMessage =
+            siblings.length > 1
+                ? { ...alone, batch: { id: batch.id, index: index + 1, total: siblings.length } }
+                : alone;
+        return index === 0 && gone.caption && !next.caption ? { ...next, caption: gone.caption } : next;
+    });
+    return { gone, renumbered };
+}
+
+/** `message` with the batch place and caption the stored row has now. */
+function withStoredPlace(message: PendingMessage, stored: PendingMessage): PendingMessage {
+    const { batch: _batch, caption: _caption, ...rest } = message;
+    return {
+        ...rest,
+        ...(stored.batch ? { batch: stored.batch } : {}),
+        ...(stored.caption ? { caption: stored.caption } : {}),
+    };
+}
+
 export class JournalDatabase {
     private constructor(
         private readonly database: IDBDatabase,
@@ -693,17 +728,48 @@ export class JournalDatabase {
 
     /**
      * Saves an attachment row and, in the same transaction, drops its stored bytes: used once the
-     * upload has an id on the server, after which only the row is needed to finish the send.
+     * upload has an id on the server, after which only the row is needed to finish the send. Its
+     * place among the files sent with it, and its caption, stay as they are stored now: a file
+     * discarded during the upload has renumbered the rest. A row discarded meanwhile stays gone.
      */
     public async markMediaUploaded(message: PendingMessage): Promise<void> {
         const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
-        transaction.objectStore("outbox").put(message);
+        const outbox = transaction.objectStore("outbox");
+        const stored = (await requestResult(outbox.get(message.localId))) as PendingMessage | undefined;
+        if (stored) outbox.put(withStoredPlace(message, stored));
         transaction.objectStore(MEDIA_STORE).delete(message.localId);
         await transactionDone(transaction);
     }
 
-    public async deleteOutboxRow(localId: string): Promise<void> {
-        await this.deleteOutboxRows([localId]);
+    /**
+     * Saves an attachment row whose upload failed, unless another tab has uploaded or discarded it
+     * since it was read: then the stored row is the truth and is left alone.
+     */
+    public async markMediaRefused(message: PendingMessage): Promise<void> {
+        const transaction = this.database.transaction("outbox", "readwrite");
+        const outbox = transaction.objectStore("outbox");
+        const stored = (await requestResult(outbox.get(message.localId))) as PendingMessage | undefined;
+        if (stored && !stored.blobRef) outbox.put(withStoredPlace(message, stored));
+        await transactionDone(transaction);
+    }
+
+    /**
+     * Deletes one queued row with its bytes, and returns it as it was. Files sent together with it
+     * are renumbered as the smaller set they now are, and keep the text that rode on it, unless one
+     * of them is in `sent`. One transaction, so two discards at once cannot undo each other.
+     */
+    public async discardOutboxRow(localId: string, sent: ReadonlySet<string>): Promise<PendingMessage | undefined> {
+        const transaction = this.database.transaction(["outbox", MEDIA_STORE], "readwrite");
+        const outbox = transaction.objectStore("outbox");
+        const rows = ((await requestResult(outbox.getAll())) as PendingMessage[]).sort(
+            (left, right) => left.createdAt - right.createdAt,
+        );
+        outbox.delete(localId);
+        transaction.objectStore(MEDIA_STORE).delete(localId);
+        const { gone, renumbered } = withoutQueuedRow(rows, localId, sent);
+        for (const row of renumbered) outbox.put(row);
+        await transactionDone(transaction);
+        return gone;
     }
 
     public async deleteOutboxRows(localIds: string[]): Promise<void> {

@@ -269,6 +269,25 @@ describe("item reply drafts", () => {
         expect(input(again.container).value).toBe("something newer");
     });
 
+    it("does not empty the box of another account that has the same item open", async () => {
+        const client = fakeClient();
+        let finish: (outcome: { ok: boolean }) => void = () => undefined;
+        client.postTrackerComment.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+        const alice = await openItem(client, "it_1");
+        await type(alice.container, "agreed");
+        await act(async () => alice.container.querySelector<HTMLButtonElement>(".mj_TrackerComposer_send")!.click());
+        await act(async () => alice.root.unmount());
+        roots.delete(alice.root);
+        const bob = await openItem(client, "it_1", BOB);
+        await type(bob.container, "agreed");
+
+        await act(async () => finish({ ok: true }));
+
+        expect(input(bob.container).value).toBe("agreed");
+        expect(readItemDraft(BOB, "it_1")).toBe("agreed");
+        expect(readItemDraft(ALICE, "it_1")).toBe("");
+    });
+
     it("keeps the draft when the reply could not be sent", async () => {
         const client = fakeClient();
         client.postTrackerComment.mockResolvedValue({ ok: false, error: "Failed to fetch" });

@@ -210,6 +210,109 @@ describe("commands without a connection", () => {
             expect.objectContaining({ body: "/stop", attachState: "error", errorMessage: DROPPED_COMMAND_NOTICE }),
         ]);
     });
+
+    describe("with another tab open", () => {
+        /** The browser's locks, shared by the tabs: a tab's go when it closes. */
+        const held = new Set<string>();
+        beforeEach(() => {
+            held.clear();
+            Object.defineProperty(navigator, "locks", {
+                configurable: true,
+                value: {
+                    request: async (name: string, run: () => Promise<never>) => {
+                        held.add(name);
+                        return run();
+                    },
+                    query: async () => ({ held: [...held].map((name) => ({ name })) }),
+                },
+            });
+        });
+        afterEach(() => {
+            delete (navigator as unknown as { locks?: unknown }).locks;
+        });
+
+        /** Another tab of the same session: it starts, connects and sends what it finds waiting. */
+        async function openTab(): Promise<MatronJournalClient> {
+            const tab = newClient();
+            await internals(tab).startSession(SESSION);
+            connectionBecomes(tab, "online");
+            await internals(tab).handleReady();
+            await settle();
+            return tab;
+        }
+
+        it("leaves that tab's command to it", async () => {
+            const first = await signedIn("online");
+            await first.sendMessage("/stop", "c1");
+            send.mockClear();
+
+            const second = await openTab();
+            await second.sendMessage("hello", "c1");
+            connectionBecomes(second, "connecting");
+            await settle();
+
+            // Neither sent again nor marked not sent by the second tab.
+            expect(sends().map((frame) => (frame.payload as { body: string }).body)).toEqual(["hello"]);
+            const [command] = (await internals(first).database?.outbox()) ?? [];
+            expect(command).toMatchObject({ body: "/stop" });
+            expect(command.attachState).toBeUndefined();
+
+            // The tab it was typed in still marks it when its own connection drops.
+            connectionBecomes(first, "connecting");
+            await settle();
+            expect(await internals(first).database?.outbox()).toContainEqual(
+                expect.objectContaining({ body: "/stop", errorMessage: DROPPED_COMMAND_NOTICE }),
+            );
+        });
+
+        it("marks the command not sent once that tab has gone", async () => {
+            const first = await signedIn("online");
+            await first.sendMessage("/stop", "c1");
+            held.clear();
+
+            const second = await openTab();
+
+            expect(await internals(second).database?.outbox()).toEqual([
+                expect.objectContaining({ body: "/stop", errorMessage: DROPPED_COMMAND_NOTICE }),
+            ]);
+        });
+    });
+});
+
+describe("a Cancel the device could not carry out", () => {
+    it("holds the message back, and sends it only on Retry", async () => {
+        const client = await signedIn("offline");
+        await client.sendMessage("never mind", "c1");
+        const [row] = (await internals(client).database?.outbox()) ?? [];
+        jest.spyOn(JournalDatabase.prototype, "discardOutboxRow").mockRejectedValueOnce(new Error("disk error"));
+
+        await expect(client.dismissAttachment(row.localId)).rejects.toThrow("disk error");
+        connectionBecomes(client, "online");
+        await internals(client).handleReady();
+        await settle();
+        expect(sends()).toEqual([]);
+
+        // Cancelling again works once the device can write.
+        await client.dismissAttachment(row.localId);
+        expect(await internals(client).database?.outbox()).toEqual([]);
+    });
+
+    it("can be sent after all when it had failed", async () => {
+        const client = await signedIn("online");
+        await client.sendMessage("!esc", "c1");
+        connectionBecomes(client, "connecting");
+        await settle();
+        connectionBecomes(client, "online");
+        await internals(client).handleReady();
+        const [row] = (await internals(client).database?.outbox()) ?? [];
+        jest.spyOn(JournalDatabase.prototype, "discardOutboxRow").mockRejectedValueOnce(new Error("disk error"));
+        await expect(client.dismissAttachment(row.localId)).rejects.toThrow("disk error");
+        send.mockClear();
+
+        await client.retryAttachment(row.localId);
+
+        expect(sends().map((frame) => frame.local_id)).toEqual([row.localId]);
+    });
 });
 
 describe("attachments queued beside messages", () => {

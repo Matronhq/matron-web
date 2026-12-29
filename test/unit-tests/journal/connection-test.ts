@@ -831,6 +831,21 @@ describe("JournalConnection liveness check", () => {
         connection.stop();
     });
 
+    it("does not give a silent socket longer when it is checked again", async () => {
+        const { connection, socket } = await welcomed();
+        const shown = (): boolean => document.dispatchEvent(new Event("visibilitychange"));
+
+        shown();
+        jest.advanceTimersByTime(QUICK_PONG_TIMEOUT_MS - 1);
+        shown();
+        expect(socket.probes()).toHaveLength(1);
+        expect(socket.close).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+
+        expect(socket.close).toHaveBeenCalledWith(4001, "ping timeout");
+        connection.stop();
+    });
+
     it("drops the socket when the network goes and reconnects the moment it returns", async () => {
         const { connection, cbs, socket } = await welcomed();
         const onLine = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);

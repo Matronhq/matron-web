@@ -16,8 +16,9 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { BEFORE_UPDATE_RELOAD } from "../app-worker";
 import type { MatronJournalClient, TrackerCommentOutcome } from "../client";
-import type { TrackerAttachment } from "../types";
+import type { Session, TrackerAttachment } from "../types";
 import { ItemDetail } from "../tracker/ItemDetail";
+import { readItemDraft, readItemDraftEntry } from "../tracker/offline";
 import { VoiceNoteBar } from "../voice-recorder";
 import { fakeSeen, type FakeSeen, trackerItem } from "./tracker-fixtures";
 
@@ -118,13 +119,17 @@ async function mount(element: React.ReactElement): Promise<{ container: HTMLDivE
     return { container, root };
 }
 
-async function renderItem(client: FakeClient): Promise<HTMLDivElement> {
+const ALICE: Session = { serverUrl: "https://journal.example", token: "t", deviceId: 1, userId: 2, username: "alice" };
+const ITEM_ID = trackerItem({ num: 12 }).id;
+
+async function renderItem(client: FakeClient, session?: Session): Promise<HTMLDivElement> {
     const { container } = await mount(
         <ItemDetail
             item={trackerItem({ num: 12 })}
             comments={[]}
             client={client as unknown as MatronJournalClient}
             onBack={jest.fn()}
+            session={session}
         />,
     );
     return container;
@@ -197,6 +202,8 @@ describe("ItemDetail reply box", () => {
         Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: realMediaDevices });
         delete (window as unknown as { MediaRecorder?: unknown }).MediaRecorder;
         document.body.innerHTML = "";
+        localStorage.clear();
+        jest.restoreAllMocks();
     });
 
     it("has an attach button, and a mic beside send whether or not there is text", async () => {
@@ -835,6 +842,40 @@ describe("ItemDetail reply box", () => {
             expect(chips(container)).toEqual(["voice-note.webm", "a.png"]);
             expect(container.querySelector(".mj_VoiceError")?.textContent).toContain("Couldn't send the voice note");
             expect(canReload()).toBe(false);
+        });
+
+        it("keeps the same words typed again while the note was going", async () => {
+            const client = fakeClient();
+            const post = deferred<TrackerCommentOutcome>();
+            client.postTrackerComment.mockImplementationOnce(() => post.promise);
+            const container = await renderItem(client, ALICE);
+            await type(container, "on it");
+            const typedAt = readItemDraftEntry(ALICE, ITEM_ID).at!;
+            await recordVoiceNote(container);
+
+            jest.spyOn(Date, "now").mockReturnValue(typedAt + 5_000);
+            await type(container, "on it");
+            await act(async () => post.resolve({ ok: true }));
+
+            expect(input(container).value).toBe("on it");
+            expect(readItemDraft(ALICE, ITEM_ID)).toBe("on it");
+        });
+
+        it("keeps the restored text again when its kept copy went meanwhile", async () => {
+            const client = fakeClient();
+            const post = deferred<TrackerCommentOutcome>();
+            client.postTrackerComment.mockImplementationOnce(() => post.promise);
+            const container = await renderItem(client, ALICE);
+            await type(container, "do not lose me");
+            await recordVoiceNote(container);
+            await type(container, "x");
+            await type(container, "");
+            expect(readItemDraft(ALICE, ITEM_ID)).toBe("");
+
+            await act(async () => post.resolve({ ok: false }));
+
+            expect(input(container).value).toBe("do not lose me");
+            expect(readItemDraft(ALICE, ITEM_ID)).toBe("do not lose me");
         });
 
         it("does not overwrite text typed while the failed send was in flight", async () => {

@@ -98,6 +98,8 @@ export class JournalConnection {
     private welcomeTimer?: number;
     private pingTimer?: number;
     private pongTimer?: number;
+    /** When the probe that is out runs out of time. */
+    private pongDeadline = 0;
     // The socket whose hello_ok has ARRIVED (recorded on receipt, before the processing queue):
     // a welcome stuck behind earlier queued work (e.g. a slow onReady) must neither trip the
     // welcome timeout nor make a manual reconnect replace an in-fact-welcomed socket.
@@ -359,7 +361,10 @@ export class JournalConnection {
         window.clearTimeout(this.pingTimer);
         this.pingTimer = undefined;
         const alreadyAsked = this.pongTimer !== undefined;
+        const deadline = Date.now() + timeoutMs;
         // A probe already out is not repeated; a more impatient caller only shortens the wait.
+        if (alreadyAsked && deadline >= this.pongDeadline) return;
+        this.pongDeadline = deadline;
         window.clearTimeout(this.pongTimer);
         // Armed before the question goes out, so an answer can never arrive ahead of it.
         this.pongTimer = window.setTimeout(() => {

@@ -73,8 +73,10 @@ import { type CommentAuthor, commentAuthor, itemMission, itemMissionText, itemOr
 import { buildTrackerMediaCorpus, InlineBody } from "./ItemAttachments";
 import {
     clearItemDraftIfSent,
+    draftPrefix,
     ITEM_DRAFT_SENT,
     type ItemDraftSent,
+    readItemDraft,
     readItemDraftEntry,
     saveItemDraft,
 } from "./offline";
@@ -947,8 +949,8 @@ export function ItemDetail({
     // a Back and a return): it has gone, so it leaves this box too.
     useEffect(() => {
         const onSent = (event: Event): void => {
-            const { itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
-            if (itemId !== item.id) return;
+            const { scope, itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
+            if (itemId !== item.id || !session || scope !== draftPrefix(session)) return;
             // That send is over, and so is its id: the same words typed later are a new reply.
             // Unless this box is itself sending right now: if that is the same reply going again
             // and it fails, a further try must still carry the id the journal already knows.
@@ -957,7 +959,7 @@ export function ItemDetail({
         };
         window.addEventListener(ITEM_DRAFT_SENT, onSent);
         return () => window.removeEventListener(ITEM_DRAFT_SENT, onSent);
-    }, [item.id]);
+    }, [item.id, session]);
     // A send can finish after this box is gone (Back, another item); it must not then write over a
     // reply typed since.
     const mountedRef = useRef(true);
@@ -1208,6 +1210,7 @@ export function ItemDetail({
                 if (comment.carriesText && batch.length === 0 && mountedRef.current) {
                     saveItemDraft(session, item.id, reply, { key: keyFor(draft) });
                 }
+                const typedAt = readItemDraftEntry(session, item.id).at;
                 const outcome = await postComment(comment.body, batch, keyFor(draft));
                 if (!outcome.ok) {
                     rememberAttempted(comment.body, batch);
@@ -1220,7 +1223,7 @@ export function ItemDetail({
                 }
                 if (comment.carriesText) {
                     setReply("");
-                    clearItemDraftIfSent(session, item.id, comment.body);
+                    clearItemDraftIfSent(session, item.id, comment.body, typedAt);
                 }
                 forgetSent(batch);
                 setStaged((current) => current.filter((entry) => !batch.includes(entry)));
@@ -1262,6 +1265,7 @@ export function ItemDetail({
         const takeDraft = !busyRef.current && stagedRef.current.length < JOURNAL_ATTACHMENTS_MAX;
         const body = takeDraft ? replyRef.current.trim() : "";
         const files = takeDraft ? stagedRef.current : [];
+        const typedAt = readItemDraftEntry(session, item.id).at;
         if (takeDraft) {
             // The refs too: a send that fails before the next render must see the box as cleared.
             replyRef.current = "";
@@ -1284,7 +1288,8 @@ export function ItemDetail({
         if (outcome.ok) {
             forgetSent(parts);
             draftKeysRef.current.delete(draft);
-            if (takeDraft && body) clearItemDraftIfSent(session, item.id, body);
+            // The box takes another reply meanwhile: that one stays, even the same words again.
+            if (takeDraft && body) clearItemDraftIfSent(session, item.id, body, typedAt);
             return null;
         }
         // The reload guard can run before React commits the restored draft.
@@ -1292,8 +1297,12 @@ export function ItemDetail({
             rememberAttempted(body, parts);
             stagedRef.current = [...parts, ...stagedRef.current];
             setStaged((current) => [...parts, ...current]);
-            // Only into a box that is still there and still empty; the kept copy never left.
-            if (body && !replyRef.current.trim() && mountedRef.current) setReply(body);
+            // Only into a box that is still there and still empty. The kept copy is still there
+            // too, unless something was typed and cleared since: then it is kept again.
+            if (body && !replyRef.current.trim() && mountedRef.current) {
+                setReply(body);
+                if (readItemDraft(session, item.id).trim() !== body) saveItemDraft(session, item.id, body);
+            }
         } else {
             draftKeysRef.current.delete(draft);
             const held = { entry: recording, key };
