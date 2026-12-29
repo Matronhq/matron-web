@@ -7,7 +7,8 @@ Please see LICENSE files in the repository root for full details.
 
 /*
  * The Mac app's navigation rail (MacNavColumn.swift): a fixed 72px column of large icons with
- * labels beneath, one red count badge per entry that has something to show, and the app's
+ * labels beneath, a red count badge on entries that need the user (Conversations has none: its
+ * rows carry their own unread marks), and the app's
  * chrome (theme, settings, account) at its foot. Entries route to the tracker views or back to
  * the conversation list; the parent owns that routing, so this component knows nothing about
  * the client. The Mac's Coordinator entry is omitted: the web has no Coordinator conversation
@@ -28,14 +29,12 @@ const ENTRIES: ReadonlyArray<{
     key: NavKey;
     label: string;
     Icon: (props: React.SVGProps<SVGSVGElement>) => React.ReactElement;
-    /** Noun for the badge in the accessible name: "3 unread" / "3 need you". */
-    countNoun: string;
 }> = [
-    { key: "projects", label: "Projects", Icon: ProjectsIcon, countNoun: "need you" },
+    { key: "projects", label: "Projects", Icon: ProjectsIcon },
     // "For you" (was "Decisions"): questions, things to read and secret requests. The key stays.
-    { key: "decisions", label: "For you", Icon: DecisionsIcon, countNoun: "need you" },
-    { key: "conversations", label: "Conversations", Icon: ConversationsIcon, countNoun: "unread" },
-    { key: "memories", label: "Memories", Icon: MemoriesIcon, countNoun: "need you" },
+    { key: "decisions", label: "For you", Icon: DecisionsIcon },
+    { key: "conversations", label: "Conversations", Icon: ConversationsIcon },
+    { key: "memories", label: "Memories", Icon: MemoriesIcon },
 ];
 
 /** The Coordinator entry: whether its conversation is on screen, its unread count, and the tap. */
@@ -53,7 +52,7 @@ export function NavRail({
     footer,
 }: {
     active: NavKey;
-    counts: Partial<Record<NavKey, number>>;
+    counts: Partial<Record<Exclude<NavKey, "conversations">, number>>;
     onSelect: (key: NavKey) => void;
     coordinator?: NavRailCoordinator;
     footer?: React.ReactNode;
@@ -83,8 +82,8 @@ export function NavRail({
                     </span>
                 </button>
             )}
-            {ENTRIES.map(({ key, label, Icon, countNoun }) => {
-                const count = counts[key] ?? 0;
+            {ENTRIES.map(({ key, label, Icon }) => {
+                const count = key === "conversations" ? 0 : (counts[key] ?? 0);
                 // The Coordinator's conversation is under Conversations, but its own entry is current.
                 const selected = key === active && !(key === "conversations" && coordinator?.selected);
                 return (
@@ -94,7 +93,7 @@ export function NavRail({
                         className="mj_NavRail_entry"
                         data-nav={key}
                         aria-current={selected ? "page" : undefined}
-                        aria-label={count > 0 ? `${label}, ${count} ${countNoun}` : label}
+                        aria-label={count > 0 ? `${label}, ${count} need you` : label}
                         title={label}
                         onClick={() => onSelect(key)}
                     >

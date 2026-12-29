@@ -36,7 +36,7 @@ const convo = (id: string, over: Partial<Conversation> = {}): Conversation => ({
     ...over,
 });
 
-function signedInClient(conversations: Conversation[], archived: string[] = []): MatronJournalClient {
+function signedInClient(conversations: Conversation[]): MatronJournalClient {
     const client = new MatronJournalClient();
     (client as unknown as { state: ClientState }).state = {
         ...client.getSnapshot(),
@@ -47,7 +47,7 @@ function signedInClient(conversations: Conversation[], archived: string[] = []):
         events: [],
         pendingMessages: [],
         connection: "online",
-        archivedIds: new Set(archived),
+        archivedIds: new Set(),
         pinnedIds: pinnedStore.read(SESSION).ids,
         favoriteIds: favoriteStore.read(SESSION).ids,
         unreadOverrideIds: unreadStore.read(SESSION).ids,
@@ -125,20 +125,11 @@ describe("NavRail", () => {
         expect(entry("conversations").getAttribute("aria-current")).toBe("page");
     });
 
-    it("badges Conversations with the unread total, excluding archived rows", async () => {
-        await render(
-            signedInClient(
-                [
-                    convo("c1", { unread_count: 3, read_up_to_seq: 2 }),
-                    convo("c2", { unread_count: 2, read_up_to_seq: 3 }),
-                    convo("c3"),
-                ],
-                ["c2"],
-            ),
-        );
-        expect(entry("conversations").querySelector(".mj_NavRail_badge")?.textContent).toBe("3");
-        expect(entry("conversations").getAttribute("aria-label")).toBe("Conversations, 3 unread");
-        expect(entry("projects").querySelector(".mj_NavRail_badge")).toBeNull();
+    it("leaves unread chats to their rows: Conversations has no count, on screen or in its name", async () => {
+        await render(signedInClient([convo("c1"), convo("c2", { unread_count: 3, read_up_to_seq: 2 })]));
+        expect(entry("conversations").querySelector(".mj_NavRail_badge")).toBeNull();
+        expect(entry("conversations").getAttribute("aria-label")).toBe("Conversations");
+        expect(container.querySelector(".mj_UnreadBadge")?.textContent).toBe("3");
     });
 
     it("badges For you with the open items awaiting the user", async () => {
@@ -160,12 +151,6 @@ describe("NavRail", () => {
         await render(client);
         expect(entry("decisions").querySelector(".mj_NavRail_badge")).toBeNull();
         expect(entry("decisions").getAttribute("aria-label")).toBe("For you");
-    });
-
-    it("shows no badge when nothing is unread", async () => {
-        await render(signedInClient([convo("c1")]));
-        expect(entry("conversations").querySelector(".mj_NavRail_badge")).toBeNull();
-        expect(entry("conversations").getAttribute("aria-label")).toBe("Conversations");
     });
 
     it("replaces the wordmark and New-session button with a titled header and moves chrome to the rail foot", async () => {
