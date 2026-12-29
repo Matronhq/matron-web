@@ -10,7 +10,7 @@ Please see LICENSE files in the repository root for full details.
 // without the user starting them here. Pure; no DOM, no React.
 
 import { needsUser } from "./tracker/format";
-import type { Conversation, Mission, TrackerItem } from "./types";
+import type { ClientState, Conversation, Mission, TrackerItem } from "./types";
 
 /**
  * Open items awaiting the user, counted per origin conversation (the Mac's needsUserCounts). Read
@@ -26,6 +26,14 @@ export function needsYouByConversation(items: readonly TrackerItem[] | undefined
 }
 
 /**
+ * The For you count: open items awaiting the user, the inbox's own "Needs you" filter. Undefined
+ * until the items have loaded.
+ */
+export function forYouCount(state: Pick<ClientState, "inboxItems">): number | undefined {
+    return state.inboxItems?.filter(needsUser).length;
+}
+
+/**
  * The Projects rail badge: open items awaiting the user that sit on a mission which is still open.
  * The Mac adds up its open missions' counts; here the open items are the live source (the missions
  * list only refreshes while the tracker is open), so they are counted directly and the missions
@@ -35,12 +43,9 @@ export function projectsNeedsYou(
     items: readonly TrackerItem[] | undefined,
     missions: readonly Pick<Mission, "id" | "state">[] | undefined,
 ): number {
-    const closed = new Set((missions ?? []).filter((mission) => mission.state !== "open").map((mission) => mission.id));
-    let total = 0;
-    for (const item of items ?? []) {
-        if (needsUser(item) && item.mission_id != null && !closed.has(item.mission_id)) total += 1;
-    }
-    return total;
+    const closed = new Set(missions?.filter((mission) => mission.state !== "open").map((mission) => mission.id));
+    return (items ?? []).filter((item) => needsUser(item) && item.mission_id != null && !closed.has(item.mission_id))
+        .length;
 }
 
 /** Markers that lead an agent-chat room's title (the current one and the legacy one). */
