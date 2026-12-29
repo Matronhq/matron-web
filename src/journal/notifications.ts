@@ -460,11 +460,9 @@ export function notificationBody(event: JournalEvent): string {
 
 // ── For you count in the title and on the app icon ──────────────────────────────────────────────
 
-const TITLE_COUNT = /^\(\d+\) /;
-
 /** "(3) Matron"; the bare title at zero. */
 export function titleWithUnread(base: string, count: number): string {
-    const bare = base.replace(TITLE_COUNT, "");
+    const bare = base.replace(/^\(\d+\) /, "");
     return count > 0 ? `(${count}) ${bare}` : bare;
 }
 
@@ -735,7 +733,7 @@ export class DesktopNotifier {
             return !!s && !!this.env.webPush?.active?.(s);
         });
         const doc = this.env.document;
-        this.baseTitle = (doc?.title ?? "Matron").replace(TITLE_COUNT, "");
+        this.baseTitle = titleWithUnread(doc?.title ?? "Matron", 0);
         const live: LiveListener = {
             journalEvent: (event, previous) => this.onJournalEvent(event, previous),
             frame: (frame) => this.onFrame(frame),
@@ -864,14 +862,14 @@ export class DesktopNotifier {
     }
 
     private updateBadge(state: ClientState): void {
-        const count = state.phase === "signed-in" ? forYouCount(state) : 0;
+        // While the items load, the number stays as it is.
+        const count = state.phase === "signed-in" ? (forYouCount(state) ?? this.lastBadge) : 0;
         const doc = this.env.document;
         if (doc && this.baseTitle !== undefined) {
-            const title = titleWithUnread(this.baseTitle, count ?? Math.max(this.lastBadge, 0));
+            const title = titleWithUnread(this.baseTitle, count);
             if (doc.title !== title) doc.title = title;
         }
-        // Not loaded yet: the icon keeps the number it has, and so does the title above.
-        if (count === undefined || count === this.lastBadge) return;
+        if (count === this.lastBadge) return;
         this.lastBadge = count;
         const badge = count > 0 ? this.env.setAppBadge?.(count) : this.env.clearAppBadge?.();
         badge?.catch(() => undefined);

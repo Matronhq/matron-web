@@ -194,7 +194,6 @@ import {
     MissionNotice,
     renderItemMarker,
 } from "./tracker/cards";
-import { needsUser } from "./tracker/format";
 import { NeedsYouBadge } from "./tracker/glyphs";
 import {
     isPreviewableMarkdown,
@@ -3855,7 +3854,7 @@ function ChatTasksButton({
     convoId: string;
 }): React.ReactElement {
     const needsYou = useMemo(
-        () => (state.inboxItems ?? []).filter((item) => item.origin_convo_id === convoId && needsUser(item)).length,
+        () => needsYouByConversation(state.inboxItems).get(convoId) ?? 0,
         [state.inboxItems, convoId],
     );
     // Pressed only while the slot beside the chat shows the Tasks pane (a subagent there wins).
