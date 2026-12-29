@@ -406,8 +406,17 @@ export function VoiceNoteBar({
         const guard = (event: Event): void => {
             if (session.shouldConfirmReload) event.preventDefault();
         };
+        // Closing or reloading the tab mid-recording would lose it too.
+        const leaveGuard = (event: BeforeUnloadEvent): void => {
+            guard(event);
+            if (event.defaultPrevented) event.returnValue = "";
+        };
         window.addEventListener(BEFORE_UPDATE_RELOAD, guard);
-        return () => window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+        window.addEventListener("beforeunload", leaveGuard);
+        return () => {
+            window.removeEventListener(BEFORE_UPDATE_RELOAD, guard);
+            window.removeEventListener("beforeunload", leaveGuard);
+        };
     }, [session]);
     const live = snapshot.showsIndicator ? snapshot.target : null;
     const sending = live ? null : snapshot.sending;

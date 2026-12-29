@@ -33,6 +33,7 @@ import { namedPastedFiles } from "../pasted-files";
 import { passkeyAnswers, passkeyMaySign, type PasskeyView } from "../passkeys";
 import {
     asString,
+    type Session,
     type SpawnConsentRows,
     spawnOutcomeKind,
     spawnOutcomeSnippet,
@@ -70,6 +71,15 @@ import { CommentBubbleGlyph, MissionGlyph, TrackerGlyph } from "./glyphs";
 import { useHandoverCaption } from "./handover";
 import { type CommentAuthor, commentAuthor, itemMission, itemMissionText, itemOriginLabel } from "./item-context";
 import { buildTrackerMediaCorpus, InlineBody } from "./ItemAttachments";
+import {
+    clearItemDraftIfSent,
+    draftPrefix,
+    ITEM_DRAFT_SENT,
+    type ItemDraftSent,
+    readItemDraft,
+    readItemDraftEntry,
+    saveItemDraft,
+} from "./offline";
 import { hidingReplacedComments } from "./replaced-comments";
 import { useWorkingLabel, WorkingIndicator } from "./working";
 
@@ -908,11 +918,14 @@ export function ItemDetail({
     passkey,
     passkeyRefusedItems,
     passkeyBusy = false,
+    session,
 }: {
     item: TrackerItem;
     comments: TrackerComment[];
     client: MatronJournalClient;
     onBack: () => void;
+    /** The signed-in session: the reply being typed is kept under it. Without one it is not kept. */
+    session?: Session;
     /** This browser's passkey for approvals, from the client's state; undefined while unknown. */
     passkey?: PasskeyView;
     /** Items the journal refused a passkey tap on: their boxes check approvals themselves. */
@@ -920,7 +933,42 @@ export function ItemDetail({
     /** A passkey step is running (the browser's prompt is up). */
     passkeyBusy?: boolean;
 }): React.ReactElement {
-    const [reply, setReply] = useState("");
+    // The reply being typed is kept per item in this browser, so a reload, a Back, or a look at
+    // another item does not lose it. It is forgotten once sent or cleared. Staged files are not kept.
+    const storedDraftRef = useRef<{ text: string; key?: string } | null>(null);
+    storedDraftRef.current ??= readItemDraftEntry(session, item.id);
+    const [reply, setReply] = useState(storedDraftRef.current.text);
+    /** The user changed the reply (typed, or discarded it): the box and the kept copy follow. */
+    const setReplyText = (text: string): void => {
+        setReply(text);
+        // Text that is (again) exactly what a send went out as keeps that send's id with it.
+        const key = text.trim() ? draftKeysRef.current.get(draftOf(text.trim(), [])) : undefined;
+        saveItemDraft(session, item.id, text, { key });
+    };
+    // The reply shown here was sent by an earlier instance of this box (a send that finished after
+    // a Back and a return): it has gone, so it leaves this box too.
+    useEffect(() => {
+        const onSent = (event: Event): void => {
+            const { scope, itemId, text } = (event as CustomEvent<ItemDraftSent>).detail;
+            if (itemId !== item.id || !session || scope !== draftPrefix(session)) return;
+            // That send is over, and so is its id: the same words typed later are a new reply.
+            // Unless this box is itself sending right now: if that is the same reply going again
+            // and it fails, a further try must still carry the id the journal already knows.
+            if (!busyRef.current) draftKeysRef.current.delete(draftOf(text, []));
+            if (replyRef.current.trim() === text) setReply("");
+        };
+        window.addEventListener(ITEM_DRAFT_SENT, onSent);
+        return () => window.removeEventListener(ITEM_DRAFT_SENT, onSent);
+    }, [item.id, session]);
+    // A send can finish after this box is gone (Back, another item); it must not then write over a
+    // reply typed since.
+    const mountedRef = useRef(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
     const [staged, setStaged] = useState<StagedFile[]>([]);
     const [busy, setBusy] = useState(false);
     const [replyFailure, setReplyFailure] = useState<ReplyFailure | null>(null);
@@ -959,6 +1007,14 @@ export function ItemDetail({
     // voice note that took the draft registers its key here under the draft it puts back, so
     // pressing Send on that unchanged draft replays the same comment under the same key.
     const draftKeysRef = useRef<Map<string, string>>(new Map());
+    // A reply whose send was started before a reload and never seen to finish comes back with the
+    // key it went out under, so sending that same text again cannot post it twice.
+    const seededDraftKey = useRef(false);
+    if (!seededDraftKey.current) {
+        seededDraftKey.current = true;
+        const stored = storedDraftRef.current;
+        if (stored.key && stored.text.trim()) draftKeysRef.current.set(draftOf(stored.text.trim(), []), stored.key);
+    }
     const keyFor = (draft: string): string => {
         let key = draftKeysRef.current.get(draft);
         if (!key) {
@@ -1015,7 +1071,7 @@ export function ItemDetail({
     // Any edit of the draft (text, a file added or removed) makes it a different reply from the one
     // a failure notice describes, so the notice goes; the next failed send raises a fresh one.
     const editReply = (text: string): void => {
-        setReply(text);
+        setReplyText(text);
         setReplyFailure(null);
     };
     const addFiles = (files: File[]): void => {
@@ -1149,6 +1205,12 @@ export function ItemDetail({
             for (const comment of planReply(body, files, attemptedRef.current)) {
                 const batch = comment.files;
                 const draft = draftOf(comment.body, batch);
+                // Kept with the text until the outcome is known (see seededDraftKey). Files are not
+                // kept across a reload, so only a text-only reply can be sent again as it was.
+                if (comment.carriesText && batch.length === 0 && mountedRef.current) {
+                    saveItemDraft(session, item.id, reply, { key: keyFor(draft) });
+                }
+                const typedAt = readItemDraftEntry(session, item.id).at;
                 const outcome = await postComment(comment.body, batch, keyFor(draft));
                 if (!outcome.ok) {
                     rememberAttempted(comment.body, batch);
@@ -1159,7 +1221,10 @@ export function ItemDetail({
                     });
                     return;
                 }
-                if (comment.carriesText) setReply("");
+                if (comment.carriesText) {
+                    setReply("");
+                    clearItemDraftIfSent(session, item.id, comment.body, typedAt);
+                }
                 forgetSent(batch);
                 setStaged((current) => current.filter((entry) => !batch.includes(entry)));
                 draftKeysRef.current.delete(draft);
@@ -1179,7 +1244,7 @@ export function ItemDetail({
         draftKeysRef.current.clear();
         attemptedRef.current = [];
         setStaged([]);
-        setReply("");
+        setReplyText("");
         setReplyFailure(null);
     };
 
@@ -1200,10 +1265,12 @@ export function ItemDetail({
         const takeDraft = !busyRef.current && stagedRef.current.length < JOURNAL_ATTACHMENTS_MAX;
         const body = takeDraft ? replyRef.current.trim() : "";
         const files = takeDraft ? stagedRef.current : [];
+        const typedAt = readItemDraftEntry(session, item.id).at;
         if (takeDraft) {
             // The refs too: a send that fails before the next render must see the box as cleared.
             replyRef.current = "";
             stagedRef.current = [];
+            // The box clears; the kept copy stays until the note is known to have gone.
             setReply("");
             setStaged([]);
             // The draft a failure notice was about is going out with the note.
@@ -1221,6 +1288,8 @@ export function ItemDetail({
         if (outcome.ok) {
             forgetSent(parts);
             draftKeysRef.current.delete(draft);
+            // The box takes another reply meanwhile: that one stays, even the same words again.
+            if (takeDraft && body) clearItemDraftIfSent(session, item.id, body, typedAt);
             return null;
         }
         // The reload guard can run before React commits the restored draft.
@@ -1228,7 +1297,12 @@ export function ItemDetail({
             rememberAttempted(body, parts);
             stagedRef.current = [...parts, ...stagedRef.current];
             setStaged((current) => [...parts, ...current]);
-            if (body && !replyRef.current.trim()) setReply(body);
+            // Only into a box that is still there and still empty. The kept copy is still there
+            // too, unless something was typed and cleared since: then it is kept again.
+            if (body && !replyRef.current.trim() && mountedRef.current) {
+                setReply(body);
+                if (readItemDraft(session, item.id).trim() !== body) saveItemDraft(session, item.id, body);
+            }
         } else {
             draftKeysRef.current.delete(draft);
             const held = { entry: recording, key };
