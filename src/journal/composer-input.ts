@@ -8,8 +8,6 @@ Please see LICENSE files in the repository root for full details.
 import type React from "react";
 import { useSyncExternalStore } from "react";
 
-export const needsComposerMirror = !globalThis.CSS?.supports?.("field-sizing", "content");
-
 /**
  * True while an IME composition is in flight. Enter then commits the candidate, it must not send.
  * keyCode 229 covers browsers that report the composing keydown without `isComposing`.
@@ -49,8 +47,6 @@ export function isSendKey(event: React.KeyboardEvent): boolean {
 /** If the preload is still pending, keep the current fallback for this focus session. */
 export function holdComposerFont({ currentTarget: field }: React.FocusEvent<HTMLTextAreaElement>): void {
     const fallback =
-        document.fonts?.check("13px Inter") === false
-            ? getComputedStyle(field).fontFamily.replace(/\bInter,\s*/, "")
-            : "";
-    field.parentElement!.style.setProperty("--mj-composer-font", fallback);
+        document.fonts?.check("13px Inter") === false ? getComputedStyle(field).fontFamily.replace("Inter,", "") : "";
+    field.parentElement!.style.setProperty("--mj-font-draft", fallback);
 }

@@ -22,9 +22,9 @@ describe("holdComposerFont", () => {
         const focus = { currentTarget: field } as React.FocusEvent<HTMLTextAreaElement>;
         try {
             holdComposerFont(focus);
-            expect(holder.style.getPropertyValue("--mj-composer-font")).toBe("sans-serif");
+            expect(holder.style.getPropertyValue("--mj-font-draft")).toBe("sans-serif");
             holdComposerFont(focus);
-            expect(holder.style.getPropertyValue("--mj-composer-font")).toBe("");
+            expect(holder.style.getPropertyValue("--mj-font-draft")).toBe("");
         } finally {
             holder.remove();
             if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);

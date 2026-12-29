@@ -68,13 +68,7 @@ import {
 } from "./client";
 import { copyText } from "./clipboard";
 import { type DraftStore, makeDraftStore } from "./composer-drafts";
-import {
-    holdComposerFont,
-    isImeComposing,
-    isSendKey,
-    needsComposerMirror,
-    useComposerEnterKeyHint,
-} from "./composer-input";
+import { holdComposerFont, isImeComposing, isSendKey, useComposerEnterKeyHint } from "./composer-input";
 import { SentMessageHistory } from "./sent-history";
 import { chipHeadline, chipLabel, isEarlierLink, linkLine, missionSections } from "./conversation-missions";
 import { type RowContextMenu, useRowContextMenu } from "./context-menu";
@@ -7563,7 +7557,7 @@ function Composer({
                             }}
                         />
                         <div className="mj_ComposerField" onClick={() => textarea.current?.focus()}>
-                            <div className="mj_ComposerInput" data-draft={needsComposerMirror ? body : undefined}>
+                            <div className="mj_ComposerInput" data-draft={body}>
                                 <textarea
                                     className="mj_ComposerInput_input"
                                     ref={textarea}
