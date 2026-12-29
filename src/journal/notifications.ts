@@ -867,10 +867,10 @@ export class DesktopNotifier {
         const count = state.phase === "signed-in" ? forYouCount(state) : 0;
         const doc = this.env.document;
         if (doc && this.baseTitle !== undefined) {
-            const title = titleWithUnread(this.baseTitle, count ?? 0);
+            const title = titleWithUnread(this.baseTitle, count ?? Math.max(this.lastBadge, 0));
             if (doc.title !== title) doc.title = title;
         }
-        // Not loaded yet: the icon keeps the number it has.
+        // Not loaded yet: the icon keeps the number it has, and so does the title above.
         if (count === undefined || count === this.lastBadge) return;
         this.lastBadge = count;
         const badge = count > 0 ? this.env.setAppBadge?.(count) : this.env.clearAppBadge?.();
