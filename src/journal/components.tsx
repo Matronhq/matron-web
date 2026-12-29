@@ -61,6 +61,7 @@ import {
     workerKind,
     observeSeenRows,
     isAgentRoomTitle,
+    forYouCount,
     needsYouByConversation,
     projectsNeedsYou,
     effectiveUnread,
@@ -1974,8 +1975,7 @@ function ConversationListView({
     const navActive: NavKey = state.trackerView?.open
         ? NAV_KEY_FOR_VIEW[state.trackerView.view ?? "inbox"]
         : "conversations";
-    // The For you badge: open items awaiting the user, the inbox's own "Needs you" filter.
-    const needsYouTotal = (state.inboxItems ?? []).filter(needsUser).length;
+    const needsYouTotal = forYouCount(state) ?? 0;
     // The Projects badge: what needs the user across the missions (the Mac's Missions total).
     const projectsNeedsYouTotal = projectsNeedsYou(state.inboxItems, state.missions);
     const closeSettings = useCallback(() => setAccountOpen(false), []);
