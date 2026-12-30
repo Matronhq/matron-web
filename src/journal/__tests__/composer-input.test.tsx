@@ -10,13 +10,13 @@ import type React from "react";
 import { holdComposerFont, isImeComposing, isSendKey } from "../composer-input";
 
 describe("holdComposerFont", () => {
-    it("keeps the fallback through a late font arrival and picks up Inter on the next focus", () => {
+    it.each(["Inter, sans-serif", '"Inter", sans-serif'])("holds the fallback until the next focus: %s", (family) => {
         const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
         const check = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
         Object.defineProperty(document, "fonts", { configurable: true, value: { check } });
         const holder = document.createElement("div");
         const field = document.createElement("textarea");
-        field.style.fontFamily = "Inter, sans-serif";
+        field.style.fontFamily = family;
         holder.append(field);
         document.body.append(holder);
         const focus = { currentTarget: field } as React.FocusEvent<HTMLTextAreaElement>;

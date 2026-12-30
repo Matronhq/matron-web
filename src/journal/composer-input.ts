@@ -47,6 +47,8 @@ export function isSendKey(event: React.KeyboardEvent): boolean {
 /** If the preload is still pending, keep the current fallback for this focus session. */
 export function holdComposerFont({ currentTarget: field }: React.FocusEvent<HTMLTextAreaElement>): void {
     const fallback =
-        document.fonts?.check("13px Inter") === false ? getComputedStyle(field).fontFamily.replace("Inter,", "") : "";
+        document.fonts?.check("13px Inter") === false
+            ? getComputedStyle(field).fontFamily.replace(/"?Inter"?,/, "")
+            : "";
     field.parentElement!.style.setProperty("--mj-font-draft", fallback);
 }
