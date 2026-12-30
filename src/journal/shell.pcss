@@ -1408,17 +1408,52 @@ button {
     align-items: center;
 }
 
-.mj_ComposerInput_input {
+.mj_ComposerInput_input,
+.mj_ComposerInput::after {
     /* Borderless and transparent inside the shadowed field; 13px like the Mac composer. */
     width: 100%;
     min-height: 30px;
     max-height: 144px;
     box-sizing: border-box;
+    grid-area: 1 / 1;
     margin: 0;
     padding: 6px 0;
     border: 0;
     background: transparent;
     font: 400 13px/18px var(--mj-font-family-ui);
+}
+
+.mj_ComposerInput_input:not(:placeholder-shown) {
+    field-sizing: content;
+}
+
+/* A hidden copy of the draft sets the grid row height in browsers without field-sizing.
+   The trailing space preserves a final empty line. */
+@supports not (field-sizing: content) {
+    .mj_ComposerInput {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: stretch;
+    }
+
+    .mj_ComposerInput::after {
+        content: attr(data-draft) " ";
+        visibility: hidden;
+        overflow: hidden;
+        overflow-wrap: break-word;
+        white-space: pre-wrap;
+    }
+}
+
+.mj_ComposerInput,
+.mj_TrackerComposer_row {
+    --mj-font-draft: var(--mj-font-family-ui);
+}
+
+.mj_ComposerInput:focus-within::after,
+.mj_ComposerInput_input:focus,
+.mj_TrackerComposer_input:focus {
+    font-family: var(--mj-font-draft);
 }
 
 /* v5: focus is carried ENTIRELY by the shell border recolor

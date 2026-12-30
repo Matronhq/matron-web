@@ -148,6 +148,20 @@ describe("installShellHandlers", () => {
         expect(network).toHaveBeenCalledWith(scopeUrl, { cache: "reload" });
     });
 
+    it("reuses the HTTP cache for the immutable font preloaded by the page", async () => {
+        const font = "assets/inter-latin-400-normal.eca1e215.woff2";
+        const network = jest.fn(async (url: string, _init?: { cache?: string }) => ({
+            ok: true,
+            type: "basic",
+            body: url,
+        }));
+        const { scope, stores, fire } = fakeWorker(network);
+        installShellHandlers(scope, ["./", font], "new");
+        await fire("install", {});
+        expect(network).toHaveBeenCalledWith(scopeUrl + font, undefined);
+        expect(stores.get(SHELL_CACHE_PREFIX + "new")?.has(scopeUrl + font)).toBe(true);
+    });
+
     it("leaves API and journal requests to the network and caches nothing for them", async () => {
         const { scope, stores, fire } = fakeWorker(async (url) => ({ ok: true, type: "basic", body: url }));
         installShellHandlers(scope, [], "b");

@@ -73,6 +73,30 @@ class ShellListPlugin {
     }
 }
 
+class ComposerFontPreloadPlugin {
+    apply(compiler) {
+        compiler.hooks.compilation.tap("ComposerFontPreloadPlugin", (compilation) => {
+            HtmlWebpackPlugin.getHooks(compilation).alterAssetTagGroups.tap("ComposerFontPreloadPlugin", (data) => {
+                const font = compilation
+                    .getAssets()
+                    .find(({ name }) => /^assets\/inter-latin-400-normal\.[a-f0-9]{8}\.woff2$/.test(name));
+                if (!font) throw new Error("Missing the regular Latin Inter font used by the composer");
+                data.headTags.push(
+                    HtmlWebpackPlugin.createHtmlTagObject("link", {
+                        rel: "preload",
+                        as: "font",
+                        type: "font/woff2",
+                        href: data.publicPath + font.name,
+                        crossorigin: "anonymous",
+                        fetchpriority: "low",
+                    }),
+                );
+                return data;
+            });
+        });
+    }
+}
+
 // A Content-Security-Policy for index.html, as a <meta> so it ships with the app wherever it is
 // served (the browser build and the desktop shell alike). It limits script to the app's own
 // bundles plus the one inline theme script, which is allowed by its hash, worked out from the
@@ -238,6 +262,7 @@ export default (_environment, arguments_) => {
         plugins: [
             new MiniCssExtractPlugin({ filename: "assets/[name].[contenthash:8].css" }),
             new HtmlWebpackPlugin({ template: "./src/index.html", minify: !development, chunks: ["main"] }),
+            new ComposerFontPreloadPlugin(),
             // Bundles served from another origin (an absolute PUBLIC_PATH) must be allowed too.
             new ContentSecurityPolicyPlugin(/^https?:\/\//.test(publicPath) ? [new URL(publicPath).origin] : []),
             new CopyWebpackPlugin({
