@@ -33,6 +33,10 @@ export interface WorkerEventLike {
     waitUntil(promise: Promise<unknown>): void;
 }
 export interface ServiceWorkerScopeLike {
+    navigator?: {
+        setAppBadge?(count: number): Promise<void>;
+        clearAppBadge?(): Promise<void>;
+    };
     registration: {
         scope: string;
         showNotification(title: string, options: NotificationOptions & { renotify?: boolean }): Promise<void>;
@@ -187,25 +191,43 @@ export function installPushHandlers(scope: ServiceWorkerScopeLike, version?: str
         const built = buildNotification(content);
         await scope.registration.showNotification(built.title, built.options);
     };
+    const updateBadge = async (count: unknown): Promise<void> => {
+        if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return;
+        try {
+            await (count === 0 ? scope.navigator?.clearAppBadge?.() : scope.navigator?.setAppBadge?.(count));
+        } catch {
+            /* Badging is best effort. */
+        }
+    };
     scope.addEventListener("push", (event) => {
         event.waitUntil(
             (async () => {
+                let count: unknown;
+                let badge: Promise<void> | undefined;
                 try {
                     const data = event.data;
-                    const content = parsePushPayload(
+                    const raw: unknown =
                         data && typeof data === "object" && "json" in data && typeof data.json === "function"
                             ? data.json()
-                            : undefined,
-                    );
+                            : undefined;
+                    count = (raw as { badge?: unknown } | null)?.badge;
+                    const content = parsePushPayload(raw);
                     const windows = await appWindows();
-                    if (decidePushDisplay(windows) === "show") await show(content);
+                    // A focused window keeps the badge itself.
+                    if (decidePushDisplay(windows) === "show") {
+                        badge = updateBadge(count);
+                        await show(content);
+                    }
                 } catch {
+                    badge ??= updateBadge(count);
                     // Even an unreadable payload or failed lookup must produce a visible wake hint.
                     try {
                         await show(null);
                     } catch {
                         /* The browser may refuse notifications. */
                     }
+                } finally {
+                    await badge;
                 }
             })(),
         );
